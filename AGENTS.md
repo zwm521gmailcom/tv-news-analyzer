@@ -95,6 +95,48 @@ grep -rn "DROP TABLE" .
 
 `.gitignore` 排除：`data/` `backups/` `logs/` `.env` `data/cookies.*` `playwright-cli/` 等。
 
+### 3.6 AI 自主交易原则（v1.2 引入）
+
+**v1.2 新增** AI 自主交易代理（**完全自主，无用户确认**）：
+
+| 角色 | 触发时机 | 模块 | 写入表 |
+|---|---|---|---|
+| **Advisor** | 每天 04:01 | `pipeline/trade_advisor.py` | `trade_decisions` (status=pending) |
+| **Executor** | 紧接 Advisor | `pipeline/trade_executor.py` | `trade_positions` + UPDATE decision (status=executed) |
+| **Closer** | 每 6h（跟 global_narrative 同步） | `pipeline/trade_closer.py` | `trade_history` + UPDATE position (status=closed) |
+| **Summarizer** | Closer 触发后 | `pipeline/trade_summarizer.py` | `trade_history.summary` (回填) |
+| **Reflector** | 每天 23:00 | `pipeline/trade_reflector.py` | `strategy_adjustments` |
+
+**4 个硬风险限额**（`config/settings.py`）：
+
+| 限额 | 默认 | 行为 |
+|---|---|---|
+| `MAX_POSITION_USD` | $100 | 单笔最大 USD |
+| `MAX_TICKER_USD` | $500 | 单 ticker 累计 USD |
+| `MAX_POSITIONS` | 5 | 同时持仓上限 |
+| `MAX_DAILY_LOSS` | -$300 | 今日 P&L ≤ 此值 → 当日熔断 |
+
+**紧急暂停**：`/api/trade/pause` 设 `system_state.ai_paused='1'`，所有 5 角色立即拒绝运行。
+
+**yfinance ticker 映射**（`core/ticker_mapping.py`，14 个静态映射）：
+- TV 风格 (SPX/DXY/BRN1!) → yfinance 风格 (^GSPC/DX-Y.NYB/BZ=F)
+- Executor 有 TV→yfinance fallback：AI 偶尔返回 TV 风格 ticker 时，yfinance 失败会自动用映射 ticker 重试
+
+**AI 自我学习闭环**：
+1. Reflector 每日 23:00 跑过去 30 天 `trade_history.summary` → 算胜率/最佳 tag/最差 tag → 写 `strategy_adjustments`
+2. 次日 Advisor 04:01 拉最新 `strategy_adjustments` → 注入 prompt → "避免重复 what_didnt 模式"
+
+**新表**（4 张）：`trade_decisions` / `trade_positions` / `trade_history` / `strategy_adjustments` — 全部在 `db/database.py` `init_db()` 幂等创建。
+
+**绝不能做**：
+- ❌ **不要让用户确认开仓/平仓**（v1.2 明确要求 AI 自主完成全部交易闭环；用户只观察 + 紧急暂停）
+- ❌ 不要给"模拟账户"做切换开关（v1.2 明确为 paper trading，直接用 yfinance 日收盘价模拟）
+- ❌ 不要绕过 risk_guard 加无限额测试代码（生产路径要永远经过硬限额）
+- ❌ 不要在 close 决策里调 AI（Closer 用 `check_recommendation()` 即可，强平/到期/锁利/止损是硬条件）
+- ❌ 不要把 `trade_positions` 当作"已实现盈亏"源（`trade_history` 才是）
+
+**详细数据流 / 字段定义** 见 `db/database.py` 各表 DDL。
+
 ## 4. Project layout
 
 ```

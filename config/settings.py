@@ -62,3 +62,13 @@ ENABLE_PRICE_TRACKER = os.getenv("ENABLE_PRICE_TRACKER", "false").lower() == "tr
 MINIMAX_API_KEY: str = os.getenv("MINIMAX_API_KEY", "")
 MINIMAX_BASE_URL: str = os.getenv("MINIMAX_BASE_URL", "https://api.minimaxi.com/anthropic/v1")
 MINIMAX_MODEL: str = os.getenv("MINIMAX_MODEL", "MiniMax-M3")
+
+# ── AI 自主交易代理 (v1.2) ───────────────────────────────────
+# Risk limits for autonomous paper trading. Persisted in system_state for pause flag.
+# (config defaults; pause flag + per-ticker live state live in DB)
+MAX_POSITION_USD: float = float(os.getenv("MAX_POSITION_USD", "100"))   # 单笔最大 USD
+MAX_TICKER_USD: float = float(os.getenv("MAX_TICKER_USD", "500"))       # 单 ticker 累计 USD
+MAX_POSITIONS: int = int(os.getenv("MAX_POSITIONS", "5"))               # 最大同时持仓
+MAX_DAILY_LOSS: float = float(os.getenv("MAX_DAILY_LOSS", "-300"))     # 今日最大亏损 (USD, 负数) 熔断
+TRADE_REFLECTOR_HOUR: int = int(os.getenv("TRADE_REFLECTOR_HOUR", "23"))  # 每日 AI 自我反思时刻
+TRADE_REVIEW_INTERVAL_HOURS: int = int(os.getenv("TRADE_REVIEW_INTERVAL_HOURS", "6"))  # 持仓 Review 频率

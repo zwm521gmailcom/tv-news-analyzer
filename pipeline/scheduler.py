@@ -80,13 +80,19 @@ class Scheduler:
         """
         last_global_run = 0  # 上次全局叙事时间戳
         last_period_run_date = None  # 上次跑周期洞察的日期（YYYY-MM-DD）
+        last_trade_advisor_date = None  # 上次跑 AI 自主交易 Advisor 的日期
+        last_reflector_date = None  # 上次跑 AI 自我反思的日期
+
+        from config import settings as _settings
+        reflector_hour = int(getattr(_settings, "TRADE_REFLECTOR_HOUR", 23))
+        review_interval_hours = int(getattr(_settings, "TRADE_REVIEW_INTERVAL_HOURS", 6))
 
         while not self._stop_event.is_set():
             now = int(time.time())
             today_str = time.strftime("%Y-%m-%d", time.localtime(now))
             current_hour = int(time.strftime("%H", time.localtime(now)))
 
-            # 每 6 小时跑全局叙事
+            # 每 6 小时跑全局叙事 + AI 持仓 Review
             if now - last_global_run >= 6 * 3600:
                 print(f"[Scheduler] 触发全局叙事生成...")
                 try:
@@ -97,7 +103,15 @@ class Scheduler:
                 except Exception as e:
                     print(f"[Scheduler] 全局叙事生成失败: {e}")
 
-            # 每天 04:00 跑 4 个周期洞察
+                # v1.2: AI 持仓 Review + Closer (每 6h 跟 global_narrative 同步)
+                try:
+                    from pipeline.trade_orchestrator import run_review_cycle
+                    review_result = await run_review_cycle()
+                    print(f"[Scheduler] AI 持仓 Review: {review_result}")
+                except Exception as e:
+                    print(f"[Scheduler] AI 持仓 Review 失败: {e}")
+
+            # 每天 04:00 跑 4 个周期洞察 + 紧接着 04:01 跑 AI Advisor + Executor
             if current_hour == 4 and last_period_run_date != today_str:
                 print(f"[Scheduler] 触发多周期洞察（04:00 例行）...")
                 try:
@@ -110,6 +124,28 @@ class Scheduler:
                 except Exception as e:
                     print(f"[Scheduler] 多周期洞察失败: {e}")
                     last_period_run_date = today_str  # 失败也标记，避免每分钟重试
+
+                # v1.2: 跑 AI Advisor + Executor (接 4 period 之后)
+                if last_trade_advisor_date != today_str:
+                    print(f"[Scheduler] 触发 AI 自主交易 cycle (Advisor + Executor)...")
+                    try:
+                        from pipeline.trade_orchestrator import run_daily_cycle
+                        trade_result = await run_daily_cycle(decision_date=today_str)
+                        print(f"[Scheduler] AI 自主交易: {trade_result}")
+                    except Exception as e:
+                        print(f"[Scheduler] AI 自主交易 cycle 失败: {e}")
+                    last_trade_advisor_date = today_str
+
+            # v1.2: 每天 reflector_hour 跑 AI 自我反思
+            if current_hour == reflector_hour and last_reflector_date != today_str:
+                print(f"[Scheduler] 触发 AI 自我反思 ({reflector_hour}:00)...")
+                try:
+                    from pipeline.trade_reflector import run_reflection
+                    reflect_result = await run_reflection(adjustment_date=today_str)
+                    print(f"[Scheduler] AI 自我反思: {reflect_result}")
+                except Exception as e:
+                    print(f"[Scheduler] AI 自我反思失败: {e}")
+                last_reflector_date = today_str
 
             # 每分钟检查一次
             try:

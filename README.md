@@ -52,6 +52,16 @@
 
 ![Config](docs/screenshots/10-config.png)
 
+### 🤖 AI Autonomous Trading (5-role closed loop, v1.2.0+)
+
+![Trade Dashboard](docs/screenshots/trade-dashboard.png)
+
+![Trade Decisions](docs/screenshots/trade-decisions.png)
+
+![Trade Positions](docs/screenshots/trade-positions.png)
+
+![Trade History](docs/screenshots/trade-history.png)
+
 ---
 
 ## ✨ Features
@@ -67,7 +77,7 @@
 | 💾 **Local-first** | SQLite storage, no cloud dependency; all data lives on your machine |
 | 🔐 **Optional authentication** | Cookie mode enabled when `data/cookies.txt` has content; auto-degrades to anonymous when empty |
 
-### Web Dashboard (9 pages, unified dark Kraken style)
+### Web Dashboard (10 pages, unified dark Kraken style)
 
 | Page | Function |
 |------|------|
@@ -76,6 +86,7 @@
 | 🕒 `/timeline` | **AI Insights** (4-period tabs + global narrative + cross-event network) |
 | 🕸️ `/graph` | Relationship graph (events/markets/symbols) |
 | 🌀 `/graph3d` | 3D graph (1404 nodes / 723 edges) |
+| 🤖 `/trade` | **AI Autonomous Trading** (5-role closed loop, v1.2.0+) |
 | 🛠️ `/system` | System overview + **AI config + multi-period insight status** |
 | 💾 `/backup` | Data backup & restore (manual, **never auto-deleted**) |
 | ⚙️ `/config/backfill` | Backfill parameters + **AI insight config (read-only)** |
@@ -99,6 +110,47 @@ The project maintains **two completely isolated** AI systems to avoid mutual int
 **Sample output (v3 actual generation)**:
 > 📌 US Treasury intervenes in bond market, USD hits 3-month low, gold retreats to 4500
 > summary: Continues the previous "US bond buyback eases panic" narrative, but reverses in latest 6h: [08-20 12:14] USD falls to 3-month low... [08-20 12:05] gold gives back multi-week highs... Reuters comments 'Bonds bounce on US buybacks, but relief may be brief' suggests intervention effect uncertain
+
+### 🤖 AI Autonomous Trading (v1.2.0+)
+
+A **fully autonomous** paper trading agent with a 5-role closed loop. User role is observer + emergency pause only.
+
+```
+04:01 daily cycle                  every 6h review                  23:00 daily
+┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐
+│  Advisor     │→ │  Executor    │  │  Closer      │→ │  Summarizer  │  │  Reflector   │
+│ 4 period     │  │ risk_guard + │  │ AI review +  │  │ AI summary   │  │ 30-day       │
+│ insights →   │  │ yfinance     │  │ hard force   │  │ what_worked/ │  │ self-eval +  │
+│ decisions    │  │ fill         │  │ close        │  │ what_didnt   │  │ adjustments  │
+└──────────────┘  └──────────────┘  └──────────────┘  └──────────────┘  └──────┬───────┘
+                                                                              │
+                                              next-day Advisor reads ◀───────┘
+```
+
+| Role | Trigger | Module | Writes to |
+|---|---|---|---|
+| **Advisor** | 04:01 daily | `pipeline/trade_advisor.py` | `trade_decisions` (status=pending) |
+| **Executor** | right after Advisor | `pipeline/trade_executor.py` | `trade_positions` + UPDATE decision (status=executed) |
+| **Closer** | every 6h (synced with global narrative) | `pipeline/trade_closer.py` | `trade_history` + UPDATE position (status=closed) |
+| **Summarizer** | right after Closer | `pipeline/trade_summarizer.py` | backfill `trade_history.summary/what_worked/what_didnt/tags` |
+| **Reflector** | 23:00 daily | `pipeline/trade_reflector.py` | `strategy_adjustments` (next-day Advisor reads) |
+
+**4 hard risk limits** (in `config/settings.py`):
+
+| Limit | Default | Behavior |
+|---|---|---|
+| `MAX_POSITION_USD` | $100 | single trade max USD |
+| `MAX_TICKER_USD` | $500 | per-ticker cumulative open USD |
+| `MAX_POSITIONS` | 5 | simultaneous open positions cap |
+| `MAX_DAILY_LOSS` | -$300 | daily P&L ≤ this → AI auto-halt for the day |
+
+**Emergency pause**: `POST /api/trade/pause` → sets `system_state.ai_paused='1'` → all 5 roles immediately refuse to run. Resume with `POST /api/trade/resume`.
+
+**AI self-learning loop**: Reflector at 23:00 analyzes past 30 days of `trade_history.summary` (win rate, best/worst tags), writes `strategy_adjustments` (avoid_tag / prefer_tag / increase_size / etc.). Next-day Advisor reads the latest `strategy_adjustments` and injects into prompt — AI gradually avoids repeated mistakes.
+
+**Ticker mapping**: AI sometimes returns TradingView-style tickers (SPX/US10Y/BTCUSD); `core/ticker_mapping.py` provides 14 static TV→yfinance mappings with automatic fallback in Executor.
+
+**User role**: observer (read all decisions, positions, history, reflections) + emergency pause only. No manual confirm class.
 
 ### 🛡️ Data Protection
 
@@ -433,6 +485,25 @@ Every news fed to AI has a `[08-20 12:14 · 2h ago]` marker; AI anchors numerica
 ---
 
 ## 📦 Release Notes
+
+### v1.2.0 (2026-08-24) — AI Autonomous Trading Agent
+
+**New**:
+- 🤖 **5-role closed loop**: `Advisor → Executor → Closer → Summarizer → Reflector`, fully autonomous, no user confirm
+- 🛡️ **4 hard risk limits**: `MAX_POSITION_USD=100` / `MAX_TICKER_USD=500` / `MAX_POSITIONS=5` / `MAX_DAILY_LOSS=-300`
+- 📊 **4 new tables**: `trade_decisions` / `trade_positions` / `trade_history` / `strategy_adjustments` (all `init_db()` idempotent)
+- 🌐 **11 new APIs**: `/api/trade/{status,decisions,positions,positions/close,history,reflections,pause,resume,run/daily,run/review,run/reflect}`
+- 🎨 **`/trade` page**: 5 tabs (Dashboard / Decisions / Positions / History / Reflection), unified dark Kraken style
+- 🔄 **AI self-learning**: Reflector 23:00 writes `strategy_adjustments` → next-day Advisor reads → injects into prompt
+- 🗺️ **Ticker mapping**: 14 static TV↔yfinance mappings (`core/ticker_mapping.py`), Executor has TV→yfinance auto-fallback
+- ⏸️ **Emergency pause**: `POST /api/trade/pause` → all 5 roles refuse to run; `POST /api/trade/resume` resumes
+
+**Improvements**:
+- Full i18n: `nav.trade` + `trade.*` namespace (zh + en)
+- 4 tables idempotency verified + 38 unit tests covering ticker_mapping / risk_guard / DB schema / API / orchestrator
+- AGENTS.md new section 3.6 "AI Autonomous Trading Principles" (red lines + data flow + limit definitions)
+
+### v1.1.2 (2026-08-24) — Unified bull/bear sectors to 5 + 5
 
 ### v1.1.1 (2026-08-20) — Maintenance Update
 
