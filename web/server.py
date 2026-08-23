@@ -1394,11 +1394,13 @@ def api_trade_status():
             pass
 
         # 限制值（前端展示用）
+        # MAX_POSITIONS = 0 → "无限制" (sentinel)
         from config import settings as _s
+        _max_pos = int(getattr(_s, "MAX_POSITIONS", 0))
         limits = {
             "max_position_usd": float(getattr(_s, "MAX_POSITION_USD", 100.0)),
             "max_ticker_usd":   float(getattr(_s, "MAX_TICKER_USD", 500.0)),
-            "max_positions":    int(getattr(_s, "MAX_POSITIONS", 5)),
+            "max_positions":    _max_pos if _max_pos > 0 else None,  # None = 不限
             "max_daily_loss":   float(getattr(_s, "MAX_DAILY_LOSS", -300.0)),
         }
 

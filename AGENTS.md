@@ -107,14 +107,15 @@ grep -rn "DROP TABLE" .
 | **Summarizer** | Closer 触发后 | `pipeline/trade_summarizer.py` | `trade_history.summary` (回填) |
 | **Reflector** | 每天 23:00 | `pipeline/trade_reflector.py` | `strategy_adjustments` |
 
-**4 个硬风险限额**（`config/settings.py`）：
+**3 个硬风险限额**（`config/settings.py`）：
 
 | 限额 | 默认 | 行为 |
 |---|---|---|
 | `MAX_POSITION_USD` | $100 | 单笔最大 USD |
 | `MAX_TICKER_USD` | $500 | 单 ticker 累计 USD |
-| `MAX_POSITIONS` | 5 | 同时持仓上限 |
 | `MAX_DAILY_LOSS` | -$300 | 今日 P&L ≤ 此值 → 当日熔断 |
+
+> v1.2.1：移除 `MAX_POSITIONS` 限额（用户要求"上限不限"）。`MAX_POSITIONS=0` 仍保留为 sentinel 用于前端展示"∞ / 无限制"。
 
 **紧急暂停**：`/api/trade/pause` 设 `system_state.ai_paused='1'`，所有 5 角色立即拒绝运行。
 

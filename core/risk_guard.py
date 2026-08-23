@@ -1,11 +1,13 @@
 """
 Risk Guard: enforce AI 自主交易代理的 risk limits.
 
-4 hard limits (configurable via config/settings.py + DB):
+3 hard limits (configurable via config/settings.py + DB):
   - MAX_POSITION_USD: per-trade max USD
   - MAX_TICKER_USD: per-ticker cumulative USD (across open positions)
-  - MAX_POSITIONS: max simultaneous open positions
   - MAX_DAILY_LOSS: if today's realized P&L <= this, halt (USD, negative)
+
+MAX_POSITIONS 已移除（v1.2.1：用户要求"上限不限"）。该字段保留为 0 sentinel
+用于前端展示"无限制"。
 
 Plus AI_PAUSED flag: user can emergency-pause all AI operations.
 
@@ -139,17 +141,12 @@ def check_recommendation(
     if today_pnl <= max_daily_loss():
         return False, f"今日亏损 {today_pnl:.2f} ≤ 熔断 {max_daily_loss():.2f}，AI 自动停止今日交易"
 
-    # 3. Position count limit?
-    current_open = _count_open_positions()
-    if current_open >= max_positions():
-        return False, f"当前持仓 {current_open} ≥ 上限 {max_positions()}"
-
-    # 4. Per-ticker cumulative limit?
+    # 3. Per-ticker cumulative limit?
     already = _sum_open_ticker_usd(ticker)
     if already + quantity_usd > max_ticker_usd():
         return False, f"{ticker} 累计 {already + quantity_usd:.2f} > 上限 {max_ticker_usd():.2f} (已持仓 {already:.2f})"
 
-    # 5. Per-trade limit?
+    # 4. Per-trade limit?
     if quantity_usd > max_position_usd():
         return False, f"单笔 {quantity_usd:.2f} > 上限 {max_position_usd():.2f}"
 

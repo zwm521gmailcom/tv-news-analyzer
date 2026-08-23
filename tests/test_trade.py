@@ -130,12 +130,13 @@ class RiskGuardTest(unittest.TestCase):
         self.assertFalse(allow)
         self.assertIn("累计", reason)
 
-    def test_position_count_limit(self):
+    def test_position_count_unlimited(self):
+        """v1.2.1: 移除持仓数量上限。模拟已有 10 个 open，新开第 11 个仍允许。"""
         from core.risk_guard import check_recommendation, set_ai_paused
         set_ai_paused(False)
-        # 模拟已有 5 个 open
+        # 模拟已有 10 个 open
         with sqlite3.connect(self.db_path, timeout=5) as conn:
-            for i, t in enumerate(["A", "B", "C", "D", "E"]):
+            for i, t in enumerate(["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]):
                 conn.execute(
                     """INSERT INTO trade_positions
                        (decision_id, ticker, tv_ticker, direction, entry_price,
@@ -144,10 +145,9 @@ class RiskGuardTest(unittest.TestCase):
                     (t, t, int(time.time()) + i),
                 )
             conn.commit()
-        # 第 6 个 → 超 MAX_POSITIONS (默认 5)
+        # 第 11 个 → 不应被持仓数量限制（v1.2.1 移除此检查）
         allow, reason = check_recommendation("NEW-USD", 50, "daily")
-        self.assertFalse(allow)
-        self.assertIn("持仓", reason)
+        self.assertTrue(allow, f"应允许无限持仓，但被拒绝: {reason}")
 
     def test_daily_loss_halt(self):
         from core.risk_guard import check_recommendation, set_ai_paused
@@ -324,7 +324,7 @@ class TradeApiTest(unittest.TestCase):
         self.assertEqual(j["risk"]["ai_paused"], False)
         self.assertEqual(j["risk"]["current_open_positions"], 0)
         self.assertEqual(j["limits"]["max_position_usd"], 100.0)
-        self.assertEqual(j["limits"]["max_positions"], 5)
+        self.assertEqual(j["limits"]["max_positions"], None)  # v1.2.1: None = 无限制
 
     # ── /api/trade/decisions ──
     def test_api_trade_decisions_empty(self):
