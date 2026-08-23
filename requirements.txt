@@ -4,3 +4,4 @@ openai>=1.0.0
 rich>=13.0.0
 python-dotenv==1.0.0
 flask>=3.0.0
+yfinance>=1.5.0  # AI 自主交易代理 (v1.2) — daily close prices

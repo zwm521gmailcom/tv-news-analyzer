@@ -1,0 +1,169 @@
+"""
+Risk Guard: enforce AI 自主交易代理的 risk limits.
+
+4 hard limits (configurable via config/settings.py + DB):
+  - MAX_POSITION_USD: per-trade max USD
+  - MAX_TICKER_USD: per-ticker cumulative USD (across open positions)
+  - MAX_POSITIONS: max simultaneous open positions
+  - MAX_DAILY_LOSS: if today's realized P&L <= this, halt (USD, negative)
+
+Plus AI_PAUSED flag: user can emergency-pause all AI operations.
+
+State (in-memory + persisted in DB table `system_state`):
+  - AI_PAUSED (key='ai_paused', value='1' or '0')
+"""
+from __future__ import annotations
+
+import logging
+import sqlite3
+import time
+from typing import Optional
+
+from config import settings
+
+logger = logging.getLogger(__name__)
+
+
+# ── AI_PAUSED (persisted in DB system_state) ───────────────────
+
+def _db_path() -> str:
+    """Locate SQLite DB path. settings.DB_PATH or default."""
+    return getattr(settings, "DB_PATH", "data/tv_news.db")
+
+
+def is_ai_paused() -> bool:
+    """Read AI_PAUSED from system_state table. Default False."""
+    try:
+        with sqlite3.connect(_db_path(), timeout=5) as conn:
+            row = conn.execute(
+                "SELECT value FROM system_state WHERE key = ?", ("ai_paused",)
+            ).fetchone()
+        return bool(row and row[0] == "1")
+    except Exception as e:
+        logger.warning("is_ai_paused read failed: %s", e)
+        return False
+
+
+def set_ai_paused(paused: bool) -> None:
+    """Persist AI_PAUSED to system_state. INSERT OR REPLACE."""
+    try:
+        with sqlite3.connect(_db_path(), timeout=5) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO system_state (key, value, updated_at) VALUES (?, ?, ?)",
+                ("ai_paused", "1" if paused else "0", int(time.time())),
+            )
+            conn.commit()
+    except Exception as e:
+        logger.error("set_ai_paused failed: %s", e)
+        raise
+
+
+# ── Position accounting (read from DB on every check) ──────────
+
+def _count_open_positions() -> int:
+    try:
+        with sqlite3.connect(_db_path(), timeout=5) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM trade_positions WHERE current_status='open'"
+            ).fetchone()
+        return int(row[0]) if row else 0
+    except Exception as e:
+        logger.warning("_count_open_positions failed: %s", e)
+        return 0
+
+
+def _sum_open_ticker_usd(ticker: str) -> float:
+    try:
+        with sqlite3.connect(_db_path(), timeout=5) as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(quantity_usd), 0) FROM trade_positions WHERE current_status='open' AND ticker=?",
+                (ticker,),
+            ).fetchone()
+        return float(row[0]) if row else 0.0
+    except Exception as e:
+        logger.warning("_sum_open_ticker_usd failed: %s", e)
+        return 0.0
+
+
+def _today_realized_pnl() -> float:
+    try:
+        with sqlite3.connect(_db_path(), timeout=5) as conn:
+            row = conn.execute(
+                """SELECT COALESCE(SUM(realized_pnl), 0) FROM trade_history
+                   WHERE exit_date = strftime('%Y-%m-%d', 'now', '+8 hours')"""
+            ).fetchone()
+        return float(row[0]) if row else 0.0
+    except Exception as e:
+        logger.warning("_today_realized_pnl failed: %s", e)
+        return 0.0
+
+
+# ── Limits (from settings.py) ───────────────────────────────────
+
+def max_position_usd() -> float:
+    return float(getattr(settings, "MAX_POSITION_USD", 100.0))
+
+
+def max_ticker_usd() -> float:
+    return float(getattr(settings, "MAX_TICKER_USD", 500.0))
+
+
+def max_positions() -> int:
+    return int(getattr(settings, "MAX_POSITIONS", 5))
+
+
+def max_daily_loss() -> float:
+    """Returns NEGATIVE number. e.g. -300 means halt if today's P&L <= -300."""
+    return float(getattr(settings, "MAX_DAILY_LOSS", -300.0))
+
+
+# ── Risk check ────────────────────────────────────────────────
+
+def check_recommendation(
+    ticker: str,
+    quantity_usd: float,
+    horizon: str = "",
+) -> tuple[bool, str]:
+    """
+    Check if a new recommendation is allowed under current risk limits.
+
+    Returns (allow: bool, reason: str).
+    reason='ok' when allowed.
+    """
+    # 1. AI paused?
+    if is_ai_paused():
+        return False, "AI 已暂停 (AI_PAUSED=true)"
+
+    # 2. Daily loss limit hit?
+    today_pnl = _today_realized_pnl()
+    if today_pnl <= max_daily_loss():
+        return False, f"今日亏损 {today_pnl:.2f} ≤ 熔断 {max_daily_loss():.2f}，AI 自动停止今日交易"
+
+    # 3. Position count limit?
+    current_open = _count_open_positions()
+    if current_open >= max_positions():
+        return False, f"当前持仓 {current_open} ≥ 上限 {max_positions()}"
+
+    # 4. Per-ticker cumulative limit?
+    already = _sum_open_ticker_usd(ticker)
+    if already + quantity_usd > max_ticker_usd():
+        return False, f"{ticker} 累计 {already + quantity_usd:.2f} > 上限 {max_ticker_usd():.2f} (已持仓 {already:.2f})"
+
+    # 5. Per-trade limit?
+    if quantity_usd > max_position_usd():
+        return False, f"单笔 {quantity_usd:.2f} > 上限 {max_position_usd():.2f}"
+
+    return True, "ok"
+
+
+def get_status() -> dict:
+    """Snapshot of all risk states for UI display."""
+    return {
+        "ai_paused": is_ai_paused(),
+        "max_position_usd": max_position_usd(),
+        "max_ticker_usd": max_ticker_usd(),
+        "max_positions": max_positions(),
+        "max_daily_loss": max_daily_loss(),
+        "current_open_positions": _count_open_positions(),
+        "today_realized_pnl": _today_realized_pnl(),
+    }

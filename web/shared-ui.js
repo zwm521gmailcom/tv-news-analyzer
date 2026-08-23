@@ -29,6 +29,7 @@ if (typeof window.I18N === 'undefined') {
     { href: '/timeline',  key: 'timeline' },
     { href: '/graph',     key: 'graph' },
     { href: '/graph3d',   key: 'graph3d' },
+    { href: '/trade',     key: 'trade' },
     { href: '/system',  key: 'system' },
     { href: '/history', key: 'history' },
   ];

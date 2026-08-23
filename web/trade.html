@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TV News — AI 自主交易</title>
+<link rel="stylesheet" href="/static/shared-ui.css">
+<style>
+:root {
+  --bg-primary:    #0d0e14;
+  --bg-card:       #12131e;
+  --bg-card-hover: #181928;
+  --bg-filter:     #0f1019;
+  --border:        rgba(113,50,245,0.15);
+  --border-card:   rgba(113,50,245,0.12);
+  --purple:        #7132f5;
+  --purple-subtle: rgba(113,50,245,0.12);
+  --green:         #149e61;
+  --green-subtle:  rgba(20,158,97,0.14);
+  --red:           #e84040;
+  --red-subtle:    rgba(232,64,64,0.14);
+  --yellow:        #f5a623;
+  --yellow-subtle: rgba(245,166,35,0.14);
+  --blue:          #60a5fa;
+  --blue-subtle:   rgba(96,165,250,0.14);
+  --text-primary:  #ffffff;
+  --text-secondary:#9497a9;
+  --text-muted:    #5c5f75;
+  --radius:        12px;
+  --font-ui:       'IBM Plex Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --font-mono:     'JetBrains Mono', Menlo, monospace;
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: var(--bg-primary); color: var(--text-primary); font-family: var(--font-ui); font-size: 14px; min-height: 100vh; }
+
+.topbar { position: sticky; top: 0; z-index: 100; background: rgba(13,14,20,0.92); backdrop-filter: blur(16px); border-bottom: 1px solid var(--border); padding: 0 24px; height: 56px; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; }
+.topbar-left { display: flex; align-items: center; gap: 12px; }
+.logo { display: flex; align-items: center; gap: 8px; font-size: 18px; font-weight: 700; letter-spacing: -0.5px; }
+.logo-icon { width: 32px; height: 32px; border-radius: 8px; background: linear-gradient(135deg, var(--purple) 0%, #5741d8 100%); display: flex; align-items: center; justify-content: center; font-size: 16px; }
+.nav-links { display: flex; gap: 4px; margin-left: 12px; }
+.nav-link { padding: 6px 14px; border-radius: 12px; font-size: 13px; font-weight: 500; color: var(--text-secondary); text-decoration: none; }
+.nav-link:hover { background: var(--purple-subtle); color: var(--purple); }
+.nav-link.active { background: var(--purple-subtle); color: var(--purple); }
+.topbar-right { display: flex; align-items: center; gap: 16px; }
+.clock { font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+
+.main { max-width: 1280px; margin: 0 auto; padding: 32px 24px 80px; }
+.header { margin-bottom: 24px; }
+.title { font-size: 24px; font-weight: 700; letter-spacing: -0.5px; margin-bottom: 6px; }
+.subtitle { color: var(--text-muted); font-size: 13px; }
+
+.tabs { display: flex; gap: 6px; margin-bottom: 20px; border-bottom: 1px solid var(--border); }
+.tab { padding: 10px 18px; background: transparent; border: none; color: var(--text-secondary); font-size: 13px; font-weight: 600; cursor: pointer; border-bottom: 2px solid transparent; transition: all 0.15s; }
+.tab:hover { color: var(--text-primary); }
+.tab.active { color: var(--purple); border-bottom-color: var(--purple); }
+
+.tab-panel { display: none; }
+.tab-panel.active { display: block; }
+
+/* Dashboard cards */
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 20px; }
+.card { background: var(--bg-card); border: 1px solid var(--border-card); border-radius: var(--radius); padding: 16px 18px; }
+.card-label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 600; margin-bottom: 8px; }
+.card-value { font-family: var(--font-mono); font-size: 22px; font-weight: 700; color: var(--text-primary); }
+.card-value.green { color: var(--green); }
+.card-value.red   { color: var(--red); }
+.card-value.muted { color: var(--text-muted); }
+.card-sub { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
+
+.actions { background: var(--bg-card); border: 1px solid var(--border-card); border-radius: var(--radius); padding: 16px 18px; margin-bottom: 20px; }
+.actions-title { font-size: 12px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 12px; }
+.actions-grid { display: flex; flex-wrap: wrap; gap: 10px; }
+.btn { padding: 8px 16px; border-radius: 8px; font-size: 13px; font-weight: 600; border: 1px solid var(--border); background: var(--bg-primary); color: var(--text-primary); cursor: pointer; transition: all 0.15s; font-family: var(--font-ui); }
+.btn:hover { border-color: var(--purple); color: var(--purple); }
+.btn.danger { border-color: var(--red); color: var(--red); }
+.btn.danger:hover { background: var(--red-subtle); }
+.btn.success { border-color: var(--green); color: var(--green); }
+.btn.success:hover { background: var(--green-subtle); }
+.btn.primary { background: var(--purple); border-color: var(--purple); color: #fff; }
+.btn.primary:hover { background: #5e25db; }
+.btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.note { background: rgba(245,166,35,0.08); border-left: 2px solid var(--yellow); padding: 10px 14px; border-radius: 6px; font-size: 12px; color: var(--text-secondary); margin-bottom: 20px; }
+
+/* Table */
+.list { display: flex; flex-direction: column; gap: 10px; }
+.row { background: var(--bg-card); border: 1px solid var(--border-card); border-radius: var(--radius); padding: 14px 18px; }
+.row-header { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; flex-wrap: wrap; }
+.row-title { font-weight: 700; font-size: 14px; }
+.row-meta { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; }
+.row-meta strong { color: var(--text-primary); font-family: var(--font-mono); }
+.row-reasoning { font-size: 12px; color: var(--text-secondary); line-height: 1.6; padding: 8px 10px; background: var(--bg-primary); border-radius: 6px; }
+
+.badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.3px; }
+.badge.long       { background: var(--green-subtle); color: var(--green); }
+.badge.short      { background: var(--red-subtle); color: var(--red); }
+.badge.open       { background: var(--blue-subtle); color: var(--blue); }
+.badge.closed     { background: var(--text-muted); color: var(--bg-primary); }
+.badge.executed   { background: var(--green-subtle); color: var(--green); }
+.badge.pending    { background: var(--yellow-subtle); color: var(--yellow); }
+.badge.skipped    { background: rgba(255,255,255,0.05); color: var(--text-muted); }
+.badge.failed     { background: var(--red-subtle); color: var(--red); }
+.badge.cancelled  { background: rgba(255,255,255,0.05); color: var(--text-muted); }
+.badge.recommendation  { background: var(--purple-subtle); color: var(--purple); }
+.badge.holding_advice  { background: var(--blue-subtle); color: var(--blue); }
+.badge.pnl-up    { color: var(--green); font-family: var(--font-mono); font-weight: 700; }
+.badge.pnl-down  { color: var(--red);   font-family: var(--font-mono); font-weight: 700; }
+
+.empty-state { text-align: center; padding: 60px 20px; color: var(--text-muted); }
+.empty-icon { font-size: 48px; margin-bottom: 16px; opacity: 0.4; }
+.empty-text { font-size: 14px; }
+
+.loading { text-align: center; padding: 40px 20px; color: var(--text-muted); font-size: 13px; }
+
+.toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 10px 20px; font-size: 13px; box-shadow: 0 4px 24px rgba(0,0,0,0.4); opacity: 0; transition: opacity 0.3s; z-index: 2000; }
+.toast.show { opacity: 1; }
+
+.adjustment-list { display: flex; flex-direction: column; gap: 8px; }
+.adjustment-item { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--bg-primary); border-radius: 6px; font-size: 12px; }
+.adjustment-type { font-weight: 700; color: var(--purple); min-width: 110px; font-family: var(--font-mono); font-size: 11px; }
+.adjustment-tag { color: var(--text-secondary); min-width: 80px; }
+.adjustment-weight { font-family: var(--font-mono); font-size: 11px; color: var(--yellow); min-width: 50px; }
+.adjustment-desc { flex: 1; color: var(--text-secondary); }
+
+.section-title { font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 700; margin: 18px 0 10px; }
+</style>
+<script defer src="/static/shared-ui.js"></script>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-left">
+    <div class="logo">
+      <div class="logo-icon">🤖</div>
+      TV News
+    </div>
+    <nav class="nav-links">
+      <a href="/" class="nav-link" data-i18n="nav.home">看板</a>
+      <a href="/analytics" class="nav-link" data-i18n="nav.analytics">分析</a>
+      <a href="/timeline" class="nav-link" data-i18n="nav.timeline">洞察</a>
+      <a href="/graph" class="nav-link" data-i18n="nav.graph">关系图</a>
+      <a href="/graph3d" class="nav-link" data-i18n="nav.graph3d">3D 图谱</a>
+      <a href="/trade" class="nav-link active" data-i18n="nav.trade">AI 交易</a>
+      <a href="/system" class="nav-link" data-i18n="nav.system">系统</a>
+      <a href="/history" class="nav-link" data-i18n="nav.history">历史</a>
+    </nav>
+  </div>
+  <div class="topbar-right">
+    <div class="clock" id="clock">--:--:--</div>
+  </div>
+</header>
+
+<main class="main">
+  <div class="header">
+    <h1 class="title" data-i18n="trade.title">🤖 AI 自主交易</h1>
+    <p class="subtitle" data-i18n="trade.subtitle">5 角色闭环：Advisor → Executor → Closer → Summarizer → Reflector</p>
+  </div>
+
+  <div class="note" data-i18n="trade.note">⚠️ AI 全自动：用户只观察 + 紧急暂停。所有决策 / 平仓 / 仓位大小由 AI 自主完成。</div>
+
+  <div class="tabs" id="tabs">
+    <button class="tab active" data-tab="dashboard" data-i18n="trade.tab.dashboard">总览</button>
+    <button class="tab" data-tab="decisions" data-i18n="trade.tab.decisions">决策</button>
+    <button class="tab" data-tab="positions" data-i18n="trade.tab.positions">持仓</button>
+    <button class="tab" data-tab="history" data-i18n="trade.tab.history">历史</button>
+    <button class="tab" data-tab="reflection" data-i18n="trade.tab.reflection">反思</button>
+  </div>
+
+  <!-- Dashboard -->
+  <div class="tab-panel active" id="panel-dashboard">
+    <div class="cards" id="statusCards">
+      <div class="card"><div class="card-label" data-i18n="trade.field.ai_paused">AI 状态</div><div class="card-value muted" id="aiStatusValue">—</div><div class="card-sub" id="aiStatusSub"></div></div>
+      <div class="card"><div class="card-label" data-i18n="trade.field.current_open">当前持仓数</div><div class="card-value" id="openCount">0</div><div class="card-sub" id="openSub"></div></div>
+      <div class="card"><div class="card-label" data-i18n="trade.field.today_pnl">今日 P&L</div><div class="card-value" id="todayPnl">$0.00</div><div class="card-sub" id="todayPnlSub"></div></div>
+      <div class="card"><div class="card-label" data-i18n="trade.field.max_position_usd">单笔上限</div><div class="card-value" id="maxPos">$0</div><div class="card-sub" id="maxPosSub"></div></div>
+    </div>
+    <div class="cards">
+      <div class="card"><div class="card-label" data-i18n="trade.field.max_ticker_usd">单 ticker 累计上限</div><div class="card-value" id="maxTicker">$0</div></div>
+      <div class="card"><div class="card-label" data-i18n="trade.field.max_positions">同时持仓上限</div><div class="card-value" id="maxPositions">0</div></div>
+      <div class="card"><div class="card-label" data-i18n="trade.field.max_daily_loss">日亏损熔断</div><div class="card-value red" id="maxDailyLoss">$0</div></div>
+      <div class="card"><div class="card-label" data-i18n="trade.field.last_advisor">最近决策</div><div class="card-value muted" id="lastAdvisor" style="font-size:13px;">—</div><div class="card-sub" id="lastReview"></div></div>
+    </div>
+
+    <div class="actions">
+      <div class="actions-title">⚡ 控制台</div>
+      <div class="actions-grid">
+        <button class="btn danger" id="btnPause" data-i18n="trade.action.pause">紧急暂停</button>
+        <button class="btn success" id="btnResume" data-i18n="trade.action.resume">恢复运行</button>
+        <button class="btn primary" id="btnRunDaily" data-i18n="trade.action.run_daily">手动跑今日决策</button>
+        <button class="btn" id="btnRunReview" data-i18n="trade.action.run_review">手动跑持仓 review</button>
+        <button class="btn" id="btnRunReflect" data-i18n="trade.action.run_reflect">手动跑自我反思</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Decisions -->
+  <div class="tab-panel" id="panel-decisions">
+    <div class="loading" id="decisionsLoading">加载中…</div>
+    <div class="list" id="decisionsList"></div>
+  </div>
+
+  <!-- Positions -->
+  <div class="tab-panel" id="panel-positions">
+    <div class="loading" id="positionsLoading">加载中…</div>
+    <div class="list" id="positionsList"></div>
+  </div>
+
+  <!-- History -->
+  <div class="tab-panel" id="panel-history">
+    <div class="loading" id="historyLoading">加载中…</div>
+    <div class="list" id="historyList"></div>
+  </div>
+
+  <!-- Reflection -->
+  <div class="tab-panel" id="panel-reflection">
+    <div class="loading" id="reflectionLoading">加载中…</div>
+    <div class="list" id="reflectionList"></div>
+  </div>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script src="/static/trade.js"></script>
+</body>
+</html>

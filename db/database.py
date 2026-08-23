@@ -170,6 +170,105 @@ CREATE TABLE IF NOT EXISTS period_insights_history (
     trend               TEXT                               -- 'up'/'down'/'stable'/'mixed'
 );
 CREATE INDEX IF NOT EXISTS idx_history_period_time ON period_insights_history(period, generated_at DESC);
+
+-- ── AI 自主交易代理 (v1.2) ────────────────────────────────
+-- 4 张新表，全部 append-only / 幂等 / 永不删
+
+-- trade_decisions: AI 每日推荐 + 持仓建议
+CREATE TABLE IF NOT EXISTS trade_decisions (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    decision_date           TEXT NOT NULL,           -- 'YYYY-MM-DD' Asia/Shanghai
+    decision_type           TEXT NOT NULL CHECK(decision_type IN ('recommendation', 'holding_advice')),
+    ticker                  TEXT NOT NULL,           -- yfinance ticker
+    tv_ticker               TEXT,                    -- TradingView 原始 ticker
+    direction               TEXT NOT NULL CHECK(direction IN ('long', 'short', 'close')),
+    action                  TEXT NOT NULL CHECK(action IN ('open', 'hold', 'close', 'skip')),
+    confidence              REAL NOT NULL,
+    horizon                 TEXT,                    -- daily / 3day / weekly / monthly
+    reasoning               TEXT NOT NULL,
+    supporting_themes       TEXT,                    -- JSON array
+    supporting_news_ids     TEXT,                    -- JSON array
+    risks                   TEXT,                    -- JSON array
+    status                  TEXT NOT NULL DEFAULT 'pending'
+                            CHECK(status IN ('pending', 'executed', 'skipped', 'failed', 'cancelled')),
+    executed_position_id    INTEGER,                  -- FK -> trade_positions.id
+    execution_error         TEXT,
+    references_decision_ids TEXT,                     -- JSON array
+    references_summary_ids  TEXT,                     -- JSON array
+    references_strategy_id  INTEGER,                  -- FK -> strategy_adjustments.id
+    created_at              INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_decisions_date ON trade_decisions(decision_date DESC);
+CREATE INDEX IF NOT EXISTS idx_decisions_ticker ON trade_decisions(ticker, decision_date DESC);
+CREATE INDEX IF NOT EXISTS idx_decisions_type_status ON trade_decisions(decision_type, status);
+
+-- trade_positions: 持仓 + 已平仓
+CREATE TABLE IF NOT EXISTS trade_positions (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    decision_id     INTEGER,                          -- FK -> trade_decisions.id
+    ticker          TEXT NOT NULL,
+    tv_ticker       TEXT,
+    direction       TEXT NOT NULL CHECK(direction IN ('long', 'short')),
+    entry_price     REAL NOT NULL,
+    entry_date      TEXT NOT NULL,                    -- 'YYYY-MM-DD'
+    quantity_usd    REAL NOT NULL,
+    current_status  TEXT NOT NULL DEFAULT 'open'
+                    CHECK(current_status IN ('open', 'closed')),
+    exit_price      REAL,
+    exit_date       TEXT,                             -- 'YYYY-MM-DD'
+    exit_reason     TEXT,                             -- 'ai_close'/'ai_stop_loss'/'manual'/'risk_halt'
+    realized_pnl    REAL,
+    realized_pnl_pct REAL,
+    created_at      INTEGER NOT NULL,
+    closed_at       INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_positions_status ON trade_positions(current_status);
+CREATE INDEX IF NOT EXISTS idx_positions_ticker ON trade_positions(ticker);
+
+-- trade_history: 平仓 + AI 总结
+CREATE TABLE IF NOT EXISTS trade_history (
+    position_id         INTEGER PRIMARY KEY,          -- 1:1 with trade_positions
+    ticker              TEXT NOT NULL,
+    direction           TEXT NOT NULL,
+    entry_price         REAL NOT NULL,
+    exit_price          REAL NOT NULL,
+    entry_date          TEXT NOT NULL,
+    exit_date           TEXT NOT NULL,
+    quantity_usd        REAL NOT NULL,
+    realized_pnl        REAL NOT NULL,
+    realized_pnl_pct    REAL NOT NULL,
+    held_days           INTEGER NOT NULL,
+    summary             TEXT,
+    what_worked         TEXT,                         -- JSON array
+    what_didnt          TEXT,                         -- JSON array
+    logic_accuracy      REAL,
+    key_turning_point   TEXT,
+    tags                TEXT,                         -- JSON array
+    related_news_ids    TEXT,                         -- JSON array
+    reflection_id       INTEGER,                      -- FK -> strategy_adjustments.id
+    generated_at        INTEGER NOT NULL,
+    summary_generated_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_history_ticker ON trade_history(ticker, exit_date DESC);
+CREATE INDEX IF NOT EXISTS idx_history_pnl ON trade_history(realized_pnl DESC);
+
+-- strategy_adjustments: AI 自我反思产出 (每日一条)
+CREATE TABLE IF NOT EXISTS strategy_adjustments (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    adjustment_date         TEXT NOT NULL,            -- 'YYYY-MM-DD'
+    total_trades            INTEGER NOT NULL,
+    win_rate                REAL,
+    avg_pnl                 REAL,
+    avg_pnl_pct             REAL,
+    best_tag                TEXT,
+    worst_tag               TEXT,
+    adjustments             TEXT NOT NULL,            -- JSON array
+    confidence_in_patterns TEXT,                     -- JSON: {tag: confidence_score}
+    reasoning               TEXT NOT NULL,
+    applied_count           INTEGER NOT NULL DEFAULT 0,
+    created_at              INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_adjustments_date ON strategy_adjustments(adjustment_date DESC);
 """
 
 

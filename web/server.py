@@ -1351,6 +1351,402 @@ def api_system_ai_status():
     })
 
 
+# ── AI 自主交易代理（v1.2） APIs ───────────────────────
+# 设计：用户只观察 + 紧急暂停；AI 全自动 5 角色闭环
+# 11 个 API: status / decisions / positions / positions_close /
+#            history / reflections / pause / resume /
+#            run_daily / run_review / run_reflect
+
+@app.route("/trade")
+def trade_page():
+    return send_from_directory(WEB_DIR, "trade.html")
+
+
+@app.route("/api/trade/status")
+def api_trade_status():
+    """AI 自主交易总览：风险状态 + 持仓数 + 今日 P&L + 最近决策时间。"""
+    try:
+        from core.risk_guard import get_status
+        risk = get_status()
+
+        # 最近一次 advisor 决策
+        last_advisor = None
+        last_review = None
+        last_reflect = None
+        try:
+            db = get_db()
+            row = db.execute(
+                "SELECT MAX(decision_date), MAX(created_at) FROM trade_decisions WHERE decision_type='recommendation'"
+            ).fetchone()
+            if row and row[1]:
+                last_advisor = {"date": row[0], "ts": int(row[1])}
+            # 最近一次 review (从 trade_history.exit_date 推断)
+            row = db.execute("SELECT MAX(exit_date), MAX(generated_at) FROM trade_history").fetchone()
+            if row and row[1]:
+                last_review = {"date": row[0], "ts": int(row[1])}
+            # 最近一次 reflect
+            row = db.execute(
+                "SELECT MAX(adjustment_date), MAX(created_at) FROM strategy_adjustments"
+            ).fetchone()
+            if row and row[1]:
+                last_reflect = {"date": row[0], "ts": int(row[1])}
+        except Exception:
+            pass
+
+        # 限制值（前端展示用）
+        from config import settings as _s
+        limits = {
+            "max_position_usd": float(getattr(_s, "MAX_POSITION_USD", 100.0)),
+            "max_ticker_usd":   float(getattr(_s, "MAX_TICKER_USD", 500.0)),
+            "max_positions":    int(getattr(_s, "MAX_POSITIONS", 5)),
+            "max_daily_loss":   float(getattr(_s, "MAX_DAILY_LOSS", -300.0)),
+        }
+
+        return jsonify({
+            "ok": True,
+            "risk": risk,
+            "limits": limits,
+            "last_advisor":  last_advisor,
+            "last_review":   last_review,
+            "last_reflect":  last_reflect,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/trade/decisions")
+def api_trade_decisions():
+    """最近 N 条 AI 决策（recommendation + holding_advice）。"""
+    try:
+        limit = int(request.args.get("limit", 50))
+        limit = max(1, min(limit, 200))
+        decision_date = request.args.get("date")  # 可选过滤
+
+        db = get_db()
+        if decision_date:
+            rows = db.execute(
+                """SELECT id, decision_date, decision_type, ticker, tv_ticker, direction,
+                          action, confidence, horizon, reasoning, supporting_themes,
+                          supporting_news_ids, risks, status, executed_position_id,
+                          execution_error, references_strategy_id, created_at
+                   FROM trade_decisions
+                   WHERE decision_date = ?
+                   ORDER BY created_at DESC, id DESC""",
+                (decision_date,),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                """SELECT id, decision_date, decision_type, ticker, tv_ticker, direction,
+                          action, confidence, horizon, reasoning, supporting_themes,
+                          supporting_news_ids, risks, status, executed_position_id,
+                          execution_error, references_strategy_id, created_at
+                   FROM trade_decisions
+                   ORDER BY created_at DESC, id DESC
+                   LIMIT ?""",
+                (limit,),
+            ).fetchall()
+
+        result = []
+        for r in rows:
+            d = dict(r)
+            # Parse JSON
+            for jk in ("supporting_themes", "supporting_news_ids", "risks"):
+                if d.get(jk):
+                    try:
+                        d[jk] = json.loads(d[jk])
+                    except Exception:
+                        d[jk] = []
+                else:
+                    d[jk] = []
+            result.append(d)
+        return jsonify({"ok": True, "count": len(result), "decisions": result})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/trade/positions")
+def api_trade_positions():
+    """所有持仓（open + closed，按创建时间倒序）。"""
+    try:
+        status_filter = request.args.get("status")  # 'open' / 'closed' / None=全部
+        limit = int(request.args.get("limit", 100))
+        limit = max(1, min(limit, 500))
+
+        db = get_db()
+        if status_filter in ("open", "closed"):
+            rows = db.execute(
+                """SELECT id, decision_id, ticker, tv_ticker, direction, entry_price,
+                          entry_date, quantity_usd, current_status, exit_price, exit_date,
+                          exit_reason, realized_pnl, realized_pnl_pct, created_at, closed_at
+                   FROM trade_positions
+                   WHERE current_status = ?
+                   ORDER BY created_at DESC LIMIT ?""",
+                (status_filter, limit),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                """SELECT id, decision_id, ticker, tv_ticker, direction, entry_price,
+                          entry_date, quantity_usd, current_status, exit_price, exit_date,
+                          exit_reason, realized_pnl, realized_pnl_pct, created_at, closed_at
+                   FROM trade_positions
+                   ORDER BY created_at DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+
+        result = [dict(r) for r in rows]
+        return jsonify({"ok": True, "count": len(result), "positions": result})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/trade/positions/close", methods=["POST"])
+def api_trade_positions_close():
+    """手动平仓（用户紧急干预）。复用 trade_closer 写库逻辑。"""
+    try:
+        data = request.get_json(silent=True) or {}
+        position_id = data.get("position_id")
+        reason = (data.get("reason") or "manual_user_close")[:100]
+        if not position_id:
+            return jsonify({"error": "position_id 必填"}), 400
+
+        import asyncio
+        from core.yfinance_client import get_close
+
+        db = get_db()
+        row = db.execute(
+            """SELECT id, decision_id, ticker, direction, entry_price, entry_date, quantity_usd
+               FROM trade_positions WHERE id = ? AND current_status = 'open'""",
+            (position_id,),
+        ).fetchone()
+        if not row:
+            return jsonify({"error": f"position {position_id} 不存在或已平仓"}), 404
+
+        pos = dict(row)
+        current_price = get_close(pos["ticker"])
+        if current_price is None or current_price <= 0:
+            return jsonify({"error": f"yfinance 无法取 {pos['ticker']} 当前价"}), 503
+
+        # 复刻 _close_position 逻辑
+        from datetime import datetime
+        direction = pos["direction"]
+        entry_price = float(pos["entry_price"])
+        qty = float(pos["quantity_usd"])
+        if direction == "long":
+            pnl = (current_price - entry_price) * (qty / entry_price)
+        else:
+            pnl = (entry_price - current_price) * (qty / entry_price)
+        if entry_price > 0:
+            pnl_pct = ((current_price - entry_price) / entry_price * 100) if direction == "long" else ((entry_price - current_price) / entry_price * 100)
+        else:
+            pnl_pct = 0.0
+
+        entry_date = pos["entry_date"]
+        try:
+            d1 = datetime.strptime(entry_date, "%Y-%m-%d")
+            d2 = datetime.strptime(time.strftime("%Y-%m-%d", time.localtime(time.time() + 8*3600)), "%Y-%m-%d")
+            held_days = (d2 - d1).days
+        except Exception:
+            held_days = 0
+        exit_date = time.strftime("%Y-%m-%d", time.localtime(time.time() + 8*3600))
+
+        try:
+            db.execute(
+                """INSERT OR REPLACE INTO trade_history
+                   (position_id, ticker, direction, entry_price, exit_price,
+                    entry_date, exit_date, quantity_usd, realized_pnl, realized_pnl_pct,
+                    held_days, generated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (position_id, pos["ticker"], direction, entry_price, current_price,
+                 entry_date, exit_date, qty, pnl, pnl_pct, held_days, int(time.time())),
+            )
+            db.execute(
+                """UPDATE trade_positions
+                   SET current_status='closed', exit_price=?, exit_date=?, exit_reason=?,
+                       realized_pnl=?, realized_pnl_pct=?, closed_at=?
+                   WHERE id=?""",
+                (current_price, exit_date, reason, pnl, pnl_pct, int(time.time()), position_id),
+            )
+            db.commit()
+        except Exception as e:
+            return jsonify({"error": f"DB 写入失败: {e}"}), 500
+
+        # 异步触发 summarizer（不阻塞响应）
+        try:
+            from pipeline.trade_summarizer import summarize_position
+            async def _run_summarize():
+                try:
+                    asyncio.get_event_loop()  # 若已有 loop 不会创建新的
+                except RuntimeError:
+                    pass
+                await summarize_position(position_id)
+            try:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                loop.run_until_complete(_run_summarize())
+            except Exception as e:
+                # 不影响手动平仓结果
+                pass
+        except Exception:
+            pass
+
+        return jsonify({
+            "ok": True,
+            "position_id": position_id,
+            "exit_price": current_price,
+            "realized_pnl": round(pnl, 2),
+            "realized_pnl_pct": round(pnl_pct, 2),
+            "reason": reason,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/trade/history")
+def api_trade_history():
+    """已平仓历史（含 AI 总结字段）。"""
+    try:
+        limit = int(request.args.get("limit", 50))
+        limit = max(1, min(limit, 200))
+        ticker = request.args.get("ticker")
+
+        db = get_db()
+        if ticker:
+            rows = db.execute(
+                """SELECT position_id, ticker, direction, entry_price, exit_price,
+                          entry_date, exit_date, quantity_usd, realized_pnl, realized_pnl_pct,
+                          held_days, summary, what_worked, what_didnt, logic_accuracy,
+                          key_turning_point, tags, related_news_ids, reflection_id,
+                          generated_at, summary_generated_at
+                   FROM trade_history
+                   WHERE ticker = ?
+                   ORDER BY exit_date DESC LIMIT ?""",
+                (ticker, limit),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                """SELECT position_id, ticker, direction, entry_price, exit_price,
+                          entry_date, exit_date, quantity_usd, realized_pnl, realized_pnl_pct,
+                          held_days, summary, what_worked, what_didnt, logic_accuracy,
+                          key_turning_point, tags, related_news_ids, reflection_id,
+                          generated_at, summary_generated_at
+                   FROM trade_history
+                   ORDER BY exit_date DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+
+        result = []
+        for r in rows:
+            d = dict(r)
+            for jk in ("what_worked", "what_didnt", "tags", "related_news_ids"):
+                if d.get(jk):
+                    try:
+                        d[jk] = json.loads(d[jk])
+                    except Exception:
+                        d[jk] = []
+                else:
+                    d[jk] = []
+            result.append(d)
+        return jsonify({"ok": True, "count": len(result), "history": result})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/trade/reflections")
+def api_trade_reflections():
+    """AI 自我反思历史 (strategy_adjustments)。"""
+    try:
+        limit = int(request.args.get("limit", 20))
+        limit = max(1, min(limit, 100))
+
+        db = get_db()
+        rows = db.execute(
+            """SELECT id, adjustment_date, total_trades, win_rate, avg_pnl, avg_pnl_pct,
+                      best_tag, worst_tag, adjustments, confidence_in_patterns, reasoning,
+                      applied_count, created_at
+               FROM strategy_adjustments
+               ORDER BY adjustment_date DESC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+
+        result = []
+        for r in rows:
+            d = dict(r)
+            for jk in ("adjustments", "confidence_in_patterns"):
+                if d.get(jk):
+                    try:
+                        d[jk] = json.loads(d[jk])
+                    except Exception:
+                        d[jk] = {} if jk == "confidence_in_patterns" else []
+                else:
+                    d[jk] = {} if jk == "confidence_in_patterns" else []
+            result.append(d)
+        return jsonify({"ok": True, "count": len(result), "reflections": result})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/trade/pause", methods=["POST"])
+def api_trade_pause():
+    """紧急暂停：AI_PAUSED=true。所有 AI 角色（Advisor/Executor/Closer/Reflector）拒绝运行。"""
+    try:
+        from core.risk_guard import set_ai_paused
+        set_ai_paused(True)
+        return jsonify({"ok": True, "ai_paused": True})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/trade/resume", methods=["POST"])
+def api_trade_resume():
+    """恢复：AI_PAUSED=false。"""
+    try:
+        from core.risk_guard import set_ai_paused
+        set_ai_paused(False)
+        return jsonify({"ok": True, "ai_paused": False})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/trade/run/daily", methods=["POST"])
+def api_trade_run_daily():
+    """手动触发每日 cycle（Advisor + Executor）。通常由 scheduler 在 04:01 跑。"""
+    try:
+        import asyncio
+        from pipeline.trade_orchestrator import run_daily_cycle
+        data = request.get_json(silent=True) or {}
+        decision_date = data.get("date")  # 可选 YYYY-MM-DD
+        result = asyncio.run(run_daily_cycle(decision_date=decision_date))
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/trade/run/review", methods=["POST"])
+def api_trade_run_review():
+    """手动触发 6h review cycle（Closer + Summarizer）。"""
+    try:
+        import asyncio
+        from pipeline.trade_orchestrator import run_review_cycle
+        result = asyncio.run(run_review_cycle())
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/trade/run/reflect", methods=["POST"])
+def api_trade_run_reflect():
+    """手动触发 23:00 Reflector。"""
+    try:
+        import asyncio
+        from pipeline.trade_reflector import run_reflection
+        data = request.get_json(silent=True) or {}
+        adjustment_date = data.get("date")
+        result = asyncio.run(run_reflection(adjustment_date=adjustment_date))
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
 if __name__ == "__main__":
     PORT = 5888
     _free_port(PORT)
@@ -1359,4 +1755,5 @@ if __name__ == "__main__":
     print(f"Timeline:   http://localhost:{PORT}/timeline")
     print(f"Graph:      http://localhost:{PORT}/graph")
     print(f"Backup:     http://localhost:{PORT}/backup")
+    print(f"Trade:      http://localhost:{PORT}/trade  (v1.2 AI 自主交易)")
     app.run(host="0.0.0.0", port=PORT, debug=False)
