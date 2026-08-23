@@ -141,8 +141,9 @@ A **fully autonomous** paper trading agent with a 5-role closed loop. User role 
 |---|---|---|
 | `MAX_POSITION_USD` | $100 | single trade max USD |
 | `MAX_TICKER_USD` | $500 | per-ticker cumulative open USD |
-| `MAX_POSITIONS` | 5 | simultaneous open positions cap |
 | `MAX_DAILY_LOSS` | -$300 | daily P&L ≤ this → AI auto-halt for the day |
+
+> v1.2.1: position count cap removed per user request ("上限不限"). `MAX_POSITIONS=0` retained as sentinel; UI displays "∞ / Unlimited".
 
 **Emergency pause**: `POST /api/trade/pause` → sets `system_state.ai_paused='1'` → all 5 roles immediately refuse to run. Resume with `POST /api/trade/resume`.
 
@@ -490,7 +491,7 @@ Every news fed to AI has a `[08-20 12:14 · 2h ago]` marker; AI anchors numerica
 
 **New**:
 - 🤖 **5-role closed loop**: `Advisor → Executor → Closer → Summarizer → Reflector`, fully autonomous, no user confirm
-- 🛡️ **4 hard risk limits**: `MAX_POSITION_USD=100` / `MAX_TICKER_USD=500` / `MAX_POSITIONS=5` / `MAX_DAILY_LOSS=-300`
+- 🛡️ **3 hard risk limits** (v1.2.1: `MAX_POSITIONS` removed per user "上限不限"): `MAX_POSITION_USD=100` / `MAX_TICKER_USD=500` / `MAX_DAILY_LOSS=-300`
 - 📊 **4 new tables**: `trade_decisions` / `trade_positions` / `trade_history` / `strategy_adjustments` (all `init_db()` idempotent)
 - 🌐 **11 new APIs**: `/api/trade/{status,decisions,positions,positions/close,history,reflections,pause,resume,run/daily,run/review,run/reflect}`
 - 🎨 **`/trade` page**: 5 tabs (Dashboard / Decisions / Positions / History / Reflection), unified dark Kraken style

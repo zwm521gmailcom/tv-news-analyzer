@@ -143,8 +143,9 @@
 |---|---|---|
 | `MAX_POSITION_USD` | $100 | 单笔最大 USD |
 | `MAX_TICKER_USD` | $500 | 单 ticker 累计 USD |
-| `MAX_POSITIONS` | 5 | 同时持仓上限 |
 | `MAX_DAILY_LOSS` | -$300 | 今日 P&L ≤ 此值 → 当日熔断 |
+
+> v1.2.1：移除 `MAX_POSITIONS` 限额（用户要求"上限不限"）。`MAX_POSITIONS=0` 仍保留为 sentinel；前端显示"∞ / 无限制"。
 
 **紧急暂停**：`POST /api/trade/pause` 设 `system_state.ai_paused='1'`，5 角色立即拒绝运行。`POST /api/trade/resume` 恢复。
 
@@ -492,7 +493,7 @@ Web 看板点击「₿ 加密」筛选；终端使用 `python3 run.py --query --
 
 **新增**：
 - 🤖 **5 角色闭环**：`Advisor → Executor → Closer → Summarizer → Reflector`，完全自动，无用户确认
-- 🛡️ **4 个硬风险限额**：`MAX_POSITION_USD=100` / `MAX_TICKER_USD=500` / `MAX_POSITIONS=5` / `MAX_DAILY_LOSS=-300`
+- 🛡️ **3 个硬风险限额**（v1.2.1：按用户"上限不限"要求移除 `MAX_POSITIONS`）：`MAX_POSITION_USD=100` / `MAX_TICKER_USD=500` / `MAX_DAILY_LOSS=-300`
 - 📊 **4 张新表**：`trade_decisions` / `trade_positions` / `trade_history` / `strategy_adjustments`（全部 `init_db()` 幂等创建）
 - 🌐 **11 个新 API**：`/api/trade/{status,decisions,positions,positions/close,history,reflections,pause,resume,run/daily,run/review,run/reflect}`
 - 🎨 **`/trade` 页面**：5 tab（总览 / 决策 / 持仓 / 历史 / 反思），暗色 Kraken 风格

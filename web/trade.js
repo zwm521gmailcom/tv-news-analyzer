@@ -95,9 +95,15 @@
         aiSub.textContent = '5 角色闭环运行中';
       }
 
-      // Open count
-      $('openCount').textContent = `${j.risk.current_open_positions} / ${j.limits.max_positions}`;
-      $('openSub').textContent = `同时持仓上限 ${j.limits.max_positions}`;
+      // Open count (v1.2.1: max_positions = null 表示无限制)
+      const maxPos = j.limits.max_positions;
+      if (maxPos == null) {
+        $('openCount').textContent = `${j.risk.current_open_positions} / ∞`;
+        $('openSub').textContent = '无持仓上限';
+      } else {
+        $('openCount').textContent = `${j.risk.current_open_positions} / ${maxPos}`;
+        $('openSub').textContent = `同时持仓上限 ${maxPos}`;
+      }
 
       // Today P&L
       const pnl = j.risk.today_realized_pnl || 0;
@@ -110,7 +116,8 @@
       $('maxPos').textContent = fmtMoney(j.limits.max_position_usd);
       $('maxPosSub').textContent = '单笔最大 USD';
       $('maxTicker').textContent = fmtMoney(j.limits.max_ticker_usd);
-      $('maxPositions').textContent = j.limits.max_positions;
+      $('maxPositions').textContent = maxPos == null ? '∞' : maxPos;
+      $('maxPositionsSub').textContent = maxPos == null ? t('trade.field.unlimited') : '';
       $('maxDailyLoss').textContent = fmtMoney(j.limits.max_daily_loss);
 
       // Last timestamps
