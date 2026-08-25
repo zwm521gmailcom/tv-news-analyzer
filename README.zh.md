@@ -10,7 +10,7 @@
 ![DB](https://img.shields.io/badge/SQLite-local-003B57)
 ![Data](https://img.shields.io/badge/data-local--only-blue)
 ![AI](https://img.shields.io/badge/AI-MiniMax--M3-cc785c)
-![Version](https://img.shields.io/badge/version-v1.2.3-blue)
+![Version](https://img.shields.io/badge/version-v1.2.4-blue)
 
 ---
 
@@ -530,6 +530,19 @@ Web 看板点击「₿ 加密」筛选；终端使用 `python3 run.py --query --
 ---
 
 ## 📦 Release Notes
+
+### v1.2.4（2026-08-25）— 洞察时间序列与 AI 交易界面
+
+**重点更新**：
+- 🕒 **时间序列数据质量**：周期洞察改为按请求的时间窗口评估，不再把数据库总历史跨度误判为本期覆盖范围；页面新增窗口覆盖、数据截止、新鲜度、趋势和主题变化。
+- 🧭 **证据连续性**：历史洞察按新闻周期排序；AI prompt 优先保留紧急/最新且跨市场的证据；全局叙事新闻增加绝对时间和相对时间。
+- 🧩 **洞察版面优化**：`/timeline` 分离周期洞察与全局叙事，增加数据状态和变化摘要，补充 API 错误处理与动态内容安全渲染。
+- 🤖 **AI 交易界面**：重做总览、决策、持仓、历史和反思页面，强化状态、筛选和执行上下文展示。
+- 🕸️ **关系图优化**：改善图谱布局、标签、筛选以及空状态/错误状态。
+
+**验证**：
+- 12 个洞察与时间序列专项回归测试全部通过。
+- 本地服务已验证 `/`、`/timeline`、`/graph` 正常返回。
 
 ### v1.2.0（2026-08-24）— AI 自主交易代理
 
