@@ -18,6 +18,7 @@ from typing import Optional
 from db.database import get_db
 from core.price_client import get_close
 from core.risk_guard import is_ai_paused
+from core.ticker_mapping import canonical_ticker
 from pipeline.global_narrative import _minimax_request, _extract_json
 from pipeline.period_insights import get_period_insight, PERIODS
 from pipeline.trade_summarizer import summarize_position
@@ -242,7 +243,10 @@ async def run_review_cycle() -> dict:
     positions_with_price = []
     skipped_position_ids = []
     for p in positions:
-        cur_price = get_close(p["ticker"], _now_date())
+        # Legacy positions may still contain ETH / ETHUSD.  Normalize before
+        # routing to price_client so crypto fallback sources can resolve them.
+        lookup_ticker = canonical_ticker(p["ticker"])
+        cur_price = get_close(lookup_ticker, _now_date())
         if cur_price is None or cur_price <= 0:
             # 缺价时保留 open，但必须让调度器和 UI 看见降级状态。
             logger.warning("Closer: no price for %s, skip", p["ticker"])

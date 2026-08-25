@@ -162,6 +162,28 @@ class TradeSafetyRegressionTest(unittest.TestCase):
 
         self.assertIs(trade_closer.get_close, price_client.get_close)
 
+    def test_closer_normalizes_legacy_crypto_alias_before_price_lookup(self):
+        from pipeline import trade_closer
+
+        position = {
+            "id": 44,
+            "decision_id": 10,
+            "ticker": "ETH",
+            "direction": "long",
+            "entry_price": 2400.0,
+            "entry_date": "2026-08-25",
+            "quantity_usd": 58.0,
+            "horizon": "daily",
+        }
+        with patch.object(trade_closer, "is_ai_paused", return_value=False), \
+             patch.object(trade_closer, "_read_open_positions_with_horizon", new=AsyncMock(return_value=[position])), \
+             patch.object(trade_closer, "get_close", return_value=2410.0) as get_close, \
+             patch.object(trade_closer, "get_period_insight", new=AsyncMock(return_value={"ok": False})), \
+             patch.object(trade_closer, "_ai_review", new=AsyncMock(return_value={"reviews": [{"position_id": 44, "action": "hold", "reasoning": "test"}]})):
+            result = asyncio.run(trade_closer.run_review_cycle())
+        self.assertTrue(result["ok"])
+        get_close.assert_called_once_with("ETH-USD", unittest.mock.ANY)
+
     def test_scheduler_uses_returned_cycle_status(self):
         from pipeline.scheduler import _result_status
 
