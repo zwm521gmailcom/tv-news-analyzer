@@ -25,6 +25,7 @@ v3 调整（按用户要求"纯同周期"）：
 
 import asyncio
 import json
+import re
 import time
 from typing import Optional
 
@@ -61,6 +62,16 @@ HISTORY_CONTEXT_RULES = {
     "weekly":  {"prior_count": 2},   # 前 2 个 weekly 洞察
     "monthly": {"prior_count": 2},   # 前 2 个 monthly 洞察
 }
+
+
+def _clean_legacy_data_warning(summary: str) -> str:
+    """移除旧版本把数据库总跨度误写成数据不足的摘要前缀。"""
+    if not summary:
+        return ""
+    summary = re.sub(r"^⚠️DB覆盖[\d.]+天非严格[\d.]+天。", "", summary)
+    summary = re.sub(r"^【数据说明：本期要求[^】]+】", "", summary)
+    summary = re.sub(r"^⚠️本期数据覆盖约[\d.]+天，超出[\d.]+天要求。", "", summary)
+    return summary.lstrip()
 
 
 # ── 数据聚合 ─────────────────────────────────────────────
@@ -130,24 +141,91 @@ async def _aggregate_period(period_start: int, period_end: int) -> dict:
     }
 
 
+def _calculate_data_quality(period_start: int, period_end: int,
+                            earliest_published: Optional[int],
+                            latest_published: Optional[int],
+                            now: Optional[int] = None) -> dict:
+    """计算目标窗口的覆盖与新鲜度，不把数据库总历史跨度当成覆盖度。"""
+    now = int(time.time()) if now is None else int(now)
+    window_secs = max(1, int(period_end) - int(period_start))
+    if not earliest_published or not latest_published:
+        return {
+            "coverage_ratio": 0.0,
+            "data_as_of": None,
+            "freshness_seconds": None,
+            "missing_start_secs": window_secs,
+            "missing_end_secs": window_secs,
+            "insufficient": True,
+        }
+
+    earliest = int(earliest_published)
+    latest = int(latest_published)
+    missing_start = max(0, earliest - int(period_start))
+    missing_end = max(0, int(period_end) - latest)
+    observed_start = max(int(period_start), earliest)
+    observed_end = min(int(period_end), latest)
+    observed_secs = max(0, observed_end - observed_start)
+    ratio = min(1.0, observed_secs / window_secs)
+    # 允许采集端在窗口尾部有短暂延迟，延迟单独由 freshness 展示。
+    if missing_start == 0 and missing_end <= 15 * 60:
+        ratio = 1.0
+
+    return {
+        "coverage_ratio": round(ratio, 4),
+        "data_as_of": latest,
+        "freshness_seconds": max(0, now - latest),
+        "missing_start_secs": missing_start,
+        "missing_end_secs": missing_end,
+        "insufficient": missing_start > 0 or observed_secs <= 0,
+    }
+
+
+def _select_news_rows(rows, limit: int, now: Optional[int] = None) -> list:
+    """从 prompt 候选中保留紧急/新鲜证据，并尽量覆盖多个市场。"""
+    if not rows or limit <= 0:
+        return []
+    ranked = sorted(rows, key=lambda r: (-(r[3] or 0), -(r[5] or 0), str(r[0])))
+    selected = []
+    selected_ids = set()
+    markets = set()
+    # 第一轮为每个市场保留一个最高排名样本，避免只剩单一市场。
+    for row in ranked:
+        market = row[6] or "unknown"
+        if market in markets:
+            continue
+        selected.append(row)
+        selected_ids.add(row[0])
+        markets.add(market)
+        if len(selected) >= limit:
+            return selected[:limit]
+    for row in ranked:
+        if row[0] in selected_ids:
+            continue
+        selected.append(row)
+        if len(selected) >= limit:
+            break
+    return selected[:limit]
+
+
 async def _fetch_news_text(period_start: int, period_end: int, limit: int = 50) -> str:
     """按紧急度 + 时间取 top N 新闻，拼成文本（每条带时间戳）"""
     async with get_db() as db:
         cur = await db.execute(
-            """SELECT provider, title, short_desc, urgency, market, published
+            """SELECT id, title, short_desc, urgency, provider, published, market
                FROM raw_news
                WHERE published >= ? AND published < ?
                ORDER BY urgency DESC, published DESC
                LIMIT ?""",
-            (period_start, period_end, limit)
+            (period_start, period_end, max(limit * 4, limit))
         )
         rows = await cur.fetchall()
+    rows = _select_news_rows(rows, limit)
     lines = []
     for r in rows:
-        provider = r[0] or "Unknown"
+        provider = r[4] or "Unknown"
         title = (r[1] or "")[:100]
         short = (r[2] or "")[:80]
-        market = r[4] or "unknown"
+        market = r[6] or "unknown"
         ts = r[5] or 0
         # 时间戳格式：相对当前时间（人类可读）+ 绝对日期（避免歧义）
         age_sec = max(0, int(time.time()) - int(ts))
@@ -186,7 +264,7 @@ async def _fetch_history(period: str) -> dict:
                       generated_at, references_prior_id, trend
                FROM period_insights_history
                WHERE period = ?
-               ORDER BY generated_at DESC LIMIT ?""",
+               ORDER BY period_end DESC, generated_at DESC LIMIT ?""",
             (period, prior_count)
         )
         rows = await cur.fetchall()
@@ -267,23 +345,23 @@ def _format_history_context(history: dict) -> str:
 # ── Prompt 构建 ──────────────────────────────────────────
 def _build_period_prompt(period: str, agg: dict, news_text: str,
                         data_span_days: float, db_actual_span_days: float,
-                        history_text: str) -> str:
+                        history_text: str, data_quality: Optional[dict] = None) -> str:
     cfg = PERIOD_CONFIG[period]
     period_label = PERIODS[period]["label"]
 
-    # 数据不足时显式标注
+    # 数据不足时显式标注；数据库总跨度只作为背景，不作为不足判断。
     data_note = ""
-    if data_span_days < db_actual_span_days:
+    if data_quality and data_quality.get("insufficient"):
         data_note = (
-            f"\n【重要】本周期要求 {data_span_days:.0f} 天数据，"
-            f"但 DB 实际只有 {db_actual_span_days:.1f} 天数据。"
-            f"请基于现有数据做分析，并在 summary 开头注明此限制。"
+            f"\n【重要】本周期窗口开头缺少约 "
+            f"{data_quality.get('missing_start_secs', 0) / 86400:.1f} 天数据。"
+            "请基于现有数据做分析，并在 summary 开头注明此限制。"
         )
-    elif data_span_days > db_actual_span_days * 1.5:
+    elif data_quality and data_quality.get("missing_end_secs", 0) > 0:
         data_note = (
-            f"\n【提示】本周期要求 {data_span_days:.0f} 天数据，"
-            f"DB 实际 {db_actual_span_days:.1f} 天，"
-            f"可视为 {data_span_days:.0f} 天窗口里 DB 覆盖的所有数据。"
+            f"\n【提示】最新数据截止于 {data_quality.get('data_as_of')}，"
+            f"距窗口结束约 {data_quality.get('missing_end_secs', 0) / 3600:.1f} 小时；"
+            "请将该延迟与 freshness 区分，不要当作趋势反转。"
         )
 
     return f"""你是专业的金融市场分析师，正在生成{period_label}的【连续性】洞察。
@@ -354,7 +432,7 @@ async def _generate_period_insight(period: str, period_start: int, period_end: i
     history = await _fetch_history(period)
     history_text = _format_history_context(history)
 
-    # 计算实际数据跨度（DB 最早数据到现在）
+    # 计算目标窗口质量（DB 总历史跨度不用于判断本周期是否不足）
     async with get_db() as db:
         cur = await db.execute("SELECT MIN(published), MAX(published) FROM raw_news")
         row = await cur.fetchone()
@@ -363,9 +441,11 @@ async def _generate_period_insight(period: str, period_start: int, period_end: i
     else:
         db_actual_span_days = 0.0
     data_span_days = (period_end - period_start) / 86400.0
+    data_quality = _calculate_data_quality(period_start, period_end, row[0], row[1]) if row else _calculate_data_quality(period_start, period_end, None, None)
 
     prompt = _build_period_prompt(
-        period, agg, news_text, data_span_days, db_actual_span_days, history_text
+        period, agg, news_text, data_span_days, db_actual_span_days, history_text,
+        data_quality=data_quality,
     )
 
     try:
@@ -392,6 +472,7 @@ async def _generate_period_insight(period: str, period_start: int, period_end: i
         "agg": agg,
         "data_span_days": data_span_days,
         "db_actual_span_days": db_actual_span_days,
+        "data_quality": data_quality,
         "history_prior_id": history.get("prior", {}).get("id") if history.get("prior") else None,
     }
 
@@ -473,7 +554,12 @@ async def _read_period_insight(period: str) -> Optional[dict]:
             """SELECT period_start, period_end, news_count,
                       market_breakdown, provider_breakdown, symbol_top, urgency_avg,
                       ai_summary, ai_themes, bullish_sectors, bearish_sectors,
-                      agent_score, generated_at, computed_by
+                      agent_score, generated_at, computed_by,
+                      (SELECT h.trend FROM period_insights_history h
+                       WHERE h.period = period_insights.period
+                         AND h.period_start = period_insights.period_start
+                         AND h.period_end = period_insights.period_end
+                       ORDER BY h.id DESC LIMIT 1) AS trend
                FROM period_insights
                WHERE period = ?
                ORDER BY period_start DESC LIMIT 1""",
@@ -482,6 +568,10 @@ async def _read_period_insight(period: str) -> Optional[dict]:
         row = await cur.fetchone()
     if not row:
         return None
+    async with get_db() as db:
+        cur = await db.execute("SELECT MIN(published), MAX(published) FROM raw_news")
+        bounds = await cur.fetchone()
+    quality = _calculate_data_quality(row[0], row[1], bounds[0], bounds[1]) if bounds else _calculate_data_quality(row[0], row[1], None, None)
     return {
         "period": period,
         "period_start": row[0],
@@ -491,13 +581,18 @@ async def _read_period_insight(period: str) -> Optional[dict]:
         "provider_breakdown": json.loads(row[4]) if row[4] else [],
         "symbol_top": json.loads(row[5]) if row[5] else [],
         "urgency_avg": row[6],
-        "ai_summary": row[7] or "",
+        "ai_summary": _clean_legacy_data_warning(row[7] or ""),
         "ai_themes": json.loads(row[8]) if row[8] else [],
         "bullish_sectors": json.loads(row[9]) if row[9] else [],
         "bearish_sectors": json.loads(row[10]) if row[10] else [],
         "agent_score": row[11],
         "generated_at": row[12],
         "computed_by": row[13],
+        "trend": row[14] or "stable",
+        "data_quality": quality,
+        "data_as_of": quality["data_as_of"],
+        "freshness_seconds": quality["freshness_seconds"],
+        "coverage_ratio": quality["coverage_ratio"],
     }
 
 
@@ -520,6 +615,7 @@ async def get_period_insight(period: str, force_regenerate: bool = False,
                 cached["ok"] = True
                 cached["from_cache"] = True
                 cached["cache_age_secs"] = age
+                cached["stale"] = bool(cached.get("freshness_seconds") and cached["freshness_seconds"] > 3600)
                 return cached
 
     lookback_secs = PERIODS[period]["lookback_secs"]
@@ -534,6 +630,7 @@ async def get_period_insight(period: str, force_regenerate: bool = False,
         if cached:
             cached["ok"] = True
             cached["from_cache"] = False
+            cached["stale"] = False
             return cached
     return gen
 

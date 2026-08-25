@@ -291,6 +291,13 @@ body {
 .period-meta strong { color: var(--text-primary); font-weight: 600; }
 .period-meta-cache { background: var(--bg-filter); padding: 2px 8px; border-radius: 10px; }
 .period-meta-fresh { background: var(--green-subtle); color: var(--green); padding: 2px 8px; border-radius: 10px; font-weight: 600; }
+.period-data-status, .period-change-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.period-status-item, .period-change-item { background: var(--bg-primary); border: 1px solid var(--border-card); border-radius: 8px; padding: 9px 10px; min-width: 0; }
+.period-status-label, .period-change-label { display: block; color: var(--text-muted); font-size: 11px; margin-bottom: 4px; }
+.period-status-value, .period-change-value { color: var(--text-primary); font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.period-trend { border-radius: 8px; padding: 9px 10px; background: var(--purple-subtle); color: var(--purple); font-weight: 700; }
+.period-trend.down, .period-trend.mixed { background: var(--red-subtle); color: var(--red); }
+.period-trend.up { background: var(--green-subtle); color: var(--green); }
 
 .period-card {
   background: var(--bg-card); border: 1px solid var(--border-card);
@@ -342,6 +349,7 @@ body {
 
 @media (max-width: 768px) {
   .period-sectors { grid-template-columns: 1fr; }
+  .period-data-status, .period-change-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .period-section { padding: 12px 16px 0; }
 }
 </style>
@@ -412,6 +420,7 @@ async function loadAll() {
 
   try {
     const resp = await fetch(`/api/global_narrative?hours=${hours}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
 
     if (data.source === 'none') {
@@ -458,17 +467,17 @@ function renderAll() {
   const nextUpdateIn = generatedAt ? getNextUpdateIn(generatedAt) : null;
 
   html += `
-    <div class="section-title" style="margin-top: 8px;">🧠 AI 全局叙事 · 过去 24h</div>
+    <div class="global-narrative-section section-title" style="margin-top: 8px;">🧠 AI 全局叙事 · 过去 24h</div>
     <div class="stats-row">
       <div class="stat-card" title="本次全局叙事分析的 24h 新闻条数（不随上方 4 周期 tab 变化）">
         <div class="stat-value">${globalNarrative.news_count || 0}</div>
         <div class="stat-label">分析新闻</div>
       </div>
-      <div class="stat-card" title="本次全局叙事生成的洞察条数（下方"AI 洞察 & 影响预测"区块）">
+      <div class="stat-card" title="本次全局叙事生成的洞察条数（下方 AI 洞察与影响预测区块）">
         <div class="stat-value">${insights.length}</div>
         <div class="stat-label">条洞察</div>
       </div>
-      <div class="stat-card" title="跨多条事件共现的 symbol 数（下方"跨事件关联网络"区块列出明细）">
+      <div class="stat-card" title="跨多条事件共现的 symbol 数（下方跨事件关联网络区块列出明细）">
         <div class="stat-value">${topSymbols.length}</div>
         <div class="stat-label">个跨事件符号</div>
       </div>
@@ -497,16 +506,16 @@ function renderAll() {
         <div class="hero-title">🧠 AI 全局观点</div>
         <span class="hero-badge badge-ai">🤖 AI 生成 · ${viewpoints.length} 条</span>
       </div>
-      <div class="hero-theme">📌 ${first.theme || '暂无主题'}</div>
-      <div class="hero-summary">${first.summary || ''}</div>
+      <div class="hero-theme">📌 ${escapeHtml(first.theme || '暂无主题')}</div>
+      <div class="hero-summary">${escapeHtml(first.summary || '')}</div>
       <div class="hero-meta">
         <div class="hero-symbols">
-          ${(first.key_symbols || []).map(s => `<span class="hero-symbol">${s}</span>`).join('')}
+          ${(first.key_symbols || []).map(s => `<span class="hero-symbol">${escapeHtml(s)}</span>`).join('')}
         </div>
       </div>
       <div class="hero-outlook">
         <div class="hero-outlook-label">📊 AI 市场展望</div>
-        <div class="hero-outlook-text">${first.outlook || '暂无展望'}</div>
+        <div class="hero-outlook-text">${escapeHtml(first.outlook || '暂无展望')}</div>
       </div>
       <div class="risk-banner ${risk}">
         <div class="risk-icon">${riskIcon}</div>
@@ -528,14 +537,14 @@ function renderAll() {
       html += `
         <div class="viewpoint-card">
           <div class="viewpoint-header">
-            <div class="viewpoint-theme">📌 ${v.theme || '暂无主题'}</div>
+            <div class="viewpoint-theme">📌 ${escapeHtml(v.theme || '暂无主题')}</div>
             <span class="viewpoint-risk ${vrisk}">${vriskLabel}</span>
           </div>
-          <div class="viewpoint-summary">${v.summary || ''}</div>
+          <div class="viewpoint-summary">${escapeHtml(v.summary || '')}</div>
           <div class="viewpoint-symbols">
-            ${(v.key_symbols || []).map(s => `<span class="hero-symbol">${s}</span>`).join('')}
+            ${(v.key_symbols || []).map(s => `<span class="hero-symbol">${escapeHtml(s)}</span>`).join('')}
           </div>
-          <div class="viewpoint-outlook">📊 ${v.outlook || ''}</div>
+          <div class="viewpoint-outlook">📊 ${escapeHtml(v.outlook || '')}</div>
         </div>`;
     }
     html += `</div>`;
@@ -551,14 +560,14 @@ function renderAll() {
         <div class="insight-card type-${ins.type || 'correlation'}">
           <div class="insight-impact ${impact.class}">${impact.label}</div>
           <div class="insight-type">${getTypeLabel(ins.type)}</div>
-          <div class="insight-title">${ins.title || '无标题'}</div>
-          <div class="insight-desc">${ins.description || ''}</div>
+          <div class="insight-title">${escapeHtml(ins.title || '无标题')}</div>
+          <div class="insight-desc">${escapeHtml(ins.description || '')}</div>
           ${ins.impact_prediction ? `
-          <div class="insight-prediction">📍 影响预测：${ins.impact_prediction}</div>
+          <div class="insight-prediction">📍 影响预测：${escapeHtml(ins.impact_prediction)}</div>
           ` : ''}
           <div class="insight-footer">
             <div class="insight-symbols">
-              ${(ins.symbols || []).slice(0, 3).map(s => `<span class="insight-symbol">${s}</span>`).join('')}
+              ${(ins.symbols || []).slice(0, 3).map(s => `<span class="insight-symbol">${escapeHtml(s)}</span>`).join('')}
             </div>
             ${ins.confidence ? `<div class="insight-confidence">${(ins.confidence * 100).toFixed(0)}% 置信</div>` : ''}
           </div>
@@ -575,7 +584,7 @@ function renderAll() {
         <div class="symbol-list">
           ${topSymbols.map(([sym, ids]) => `
             <div class="symbol-node" title="${ids.length} 条相关新闻">
-              <span class="symbol-name">${sym}</span>
+              <span class="symbol-name">${escapeHtml(sym)}</span>
               <span class="symbol-count">${ids.length} 条</span>
             </div>
           `).join('')}
@@ -592,9 +601,9 @@ function renderAll() {
           <div class="region-link">
             <div class="region-dot"></div>
             <div class="region-names">
-              <span class="region-name">${link.region_1}</span>
+              <span class="region-name">${escapeHtml(link.region_1)}</span>
               <span class="region-arrow">↔</span>
-              <span class="region-name">${link.region_2}</span>
+              <span class="region-name">${escapeHtml(link.region_2)}</span>
             </div>
             <span class="region-count-badge">${link.shared_events} 条共同</span>
           </div>
@@ -704,6 +713,7 @@ async function loadPeriod(period, forceRegen = false) {
       : `/api/insights/period?period=${period}`;
     const method = forceRegen ? 'POST' : 'GET';
     const resp = await fetch(url, { method });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     renderPeriod(data);
   } catch (e) {
@@ -741,6 +751,15 @@ function renderPeriod(data) {
   const market = data.market_breakdown || {};
   const newsCount = data.news_count || 0;
   const provider = data.provider_breakdown || [];
+  const quality = data.data_quality || {};
+  const coverage = Math.round((quality.coverage_ratio || data.coverage_ratio || 0) * 100);
+  const dataAsOf = quality.data_as_of || data.data_as_of;
+  const dataAsOfText = dataAsOf ? new Date(dataAsOf * 1000).toLocaleString('zh-CN', {timeZone: 'Asia/Shanghai', hour12: false}) : '未知';
+  const freshnessSeconds = quality.freshness_seconds ?? data.freshness_seconds;
+  const freshnessText = freshnessSeconds == null ? '未知' : freshnessSeconds < 3600 ? `${Math.max(1, Math.floor(freshnessSeconds / 60))} 分钟前` : `${(freshnessSeconds / 3600).toFixed(1)} 小时前`;
+  const trend = data.trend || 'stable';
+  const trendLabels = {up: '上行', down: '下行', stable: '稳定', mixed: '分化'};
+  const statusCounts = themes.reduce((acc, theme) => { const status = theme.status || 'continued'; acc[status] = (acc[status] || 0) + 1; return acc; }, {});
 
   // 板块渲染
   const renderSectors = (list, kind) => {
@@ -778,6 +797,18 @@ function renderPeriod(data) {
       ${topProviders ? `<span>·</span><span>Top: ${topProviders}</span>` : ''}
       ${ageHrs !== null ? `<span>·</span><span>生成于 ${ageHrs}h 前</span>` : ''}
       <span class="${fromCache ? 'period-meta-cache' : 'period-meta-fresh'}">${fromCache ? '缓存' : '新生成'}</span>
+    </div>
+    <div class="period-data-status">
+      <div class="period-status-item"><span class="period-status-label">新闻时间窗口</span><span class="period-status-value">${escapeHtml(range)}</span></div>
+      <div class="period-status-item"><span class="period-status-label">数据截止</span><span class="period-status-value">${escapeHtml(dataAsOfText)}</span></div>
+      <div class="period-status-item"><span class="period-status-label">窗口覆盖</span><span class="period-status-value">${coverage}% · ${newsCount.toLocaleString()} 条</span></div>
+      <div class="period-status-item"><span class="period-status-label">数据新鲜度</span><span class="period-status-value">${escapeHtml(freshnessText)}${data.stale ? ' · 可能过期' : ''}</span></div>
+    </div>
+    <div class="period-change-strip">
+      <div class="period-change-item"><span class="period-change-label">趋势</span><span class="period-trend ${escapeHtml(trend)}">${escapeHtml(trendLabels[trend] || trend)}</span></div>
+      <div class="period-change-item"><span class="period-change-label">新增主题</span><span class="period-change-value">${statusCounts.new || 0}</span></div>
+      <div class="period-change-item"><span class="period-change-label">延续主题</span><span class="period-change-value">${statusCounts.continued || 0}</span></div>
+      <div class="period-change-item"><span class="period-change-label">消退/反转</span><span class="period-change-value">${(statusCounts.resolved || 0) + (statusCounts.reversed || 0)}</span></div>
     </div>
     <div class="period-card">
       <div class="period-summary">${escapeHtml(summary)}</div>
