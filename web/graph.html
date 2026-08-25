@@ -24,12 +24,15 @@
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
+html { overflow-x: hidden; }
+
 body {
   background: var(--bg-primary);
   color: var(--text-primary);
   font-family: 'IBM Plex Sans', Helvetica, Arial, sans-serif;
   font-size: 14px;
   min-height: 100vh;
+  overflow-x: hidden;
 }
 
 /* Top Bar */
@@ -94,6 +97,12 @@ body {
   color: var(--text-secondary); font-size: 12px; cursor: pointer;
 }
 .hours-select:focus { outline: none; border-color: var(--purple); }
+.connected-only {
+  display: flex; align-items: center; gap: 6px;
+  color: var(--text-secondary); font-size: 12px; white-space: nowrap;
+  cursor: pointer;
+}
+.connected-only input { accent-color: var(--purple); cursor: pointer; }
 .legend {
   display: flex; gap: 12px; margin-left: auto; flex-wrap: wrap;
 }
@@ -140,10 +149,10 @@ body {
 
 /* Detail Panel */
 .detail-panel {
-  position: absolute;
-  right: 0; top: 0;
-  width: 380px;
-  height: 100%;
+  position: fixed;
+  right: 0; top: 56px; bottom: 0;
+  width: min(380px, 100vw);
+  height: auto;
   background: var(--bg-card);
   border-left: 1px solid var(--border);
   transform: translateX(100%);
@@ -228,6 +237,21 @@ body {
   color: var(--text-muted); font-size: 14px;
 }
 
+/* Error State */
+.graph-error {
+  position: absolute; top: 24px; left: 50%;
+  transform: translateX(-50%);
+  max-width: min(520px, calc(100% - 32px));
+  padding: 10px 16px;
+  border: 1px solid rgba(232,64,64,0.45);
+  border-radius: 10px;
+  background: rgba(100,24,35,0.9);
+  color: #ffb4b4;
+  font-size: 13px;
+  text-align: center;
+  z-index: 20;
+}
+
 /* Empty State */
 .empty-state {
   position: absolute; top: 50%; left: 50%;
@@ -280,14 +304,19 @@ body {
   <div class="filter-group">
     <span class="filter-label">时间</span>
     <select class="hours-select" id="hoursSelect" onchange="loadGraph()">
-      <option value="0" selected>全部</option>
+      <option value="0">全部</option>
       <option value="6">最近 6 小时</option>
       <option value="12">最近 12 小时</option>
-      <option value="24">最近 24 小时</option>
+      <option value="24" selected>最近 24 小时</option>
       <option value="48">最近 48 小时</option>
       <option value="168">最近 7 天</option>
     </select>
   </div>
+  <div class="filter-sep"></div>
+  <label class="connected-only">
+    <input type="checkbox" id="connectedOnly" checked onchange="renderCurrentGraph()">
+    只显示有关联
+  </label>
   <div class="filter-sep"></div>
   <div class="legend">
     <div class="legend-item"><div class="legend-dot" style="background:#f7931a"></div>市场</div>
@@ -302,6 +331,7 @@ body {
 <div class="graph-container">
   <div id="graph"></div>
   <div class="loading" id="loading">加载中...</div>
+  <div class="graph-error" id="graphError" role="alert" style="display:none"></div>
   <div class="empty-state" id="emptyState" style="display:none">
     <div class="empty-state-title">暂无图谱数据</div>
     <div class="empty-state-desc">在筛选时间范围内没有找到关联数据</div>
@@ -331,6 +361,7 @@ body {
 <script src="https://d3js.org/d3.v7.min.js"></script>
 <script>
 // ── State ──────────────────────────────────────────────
+let rawGraphData = { nodes: [], edges: [] };
 let graphData = { nodes: [], edges: [] };
 let simulation = null;
 
@@ -371,26 +402,81 @@ async function loadGraph() {
   const hours = document.getElementById('hoursSelect').value;
   document.getElementById('loading').style.display = 'block';
   document.getElementById('emptyState').style.display = 'none';
+  clearGraphError();
 
   try {
     const resp = await fetch(`/api/event_graph?hours=${hours}&limit=2000`);
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
     const data = await resp.json();
-
-    graphData = data;
-
-    document.getElementById('nodeCount').textContent = data.nodes.length;
-    document.getElementById('edgeCount').textContent = data.edges.length;
-
-    if (data.nodes.length === 0) {
-      document.getElementById('emptyState').style.display = 'block';
+    if (!Array.isArray(data.nodes) || !Array.isArray(data.edges)) {
+      throw new Error('图谱数据格式错误');
     }
 
-    renderGraph(data);
+    rawGraphData = data;
+    renderCurrentGraph();
   } catch (err) {
     console.error('加载图谱失败:', err);
+    rawGraphData = { nodes: [], edges: [] };
+    graphData = { nodes: [], edges: [] };
+    if (simulation) simulation.stop();
+    document.getElementById('graph').innerHTML = '';
+    document.getElementById('nodeCount').textContent = '0';
+    document.getElementById('edgeCount').textContent = '0';
+    document.getElementById('emptyState').style.display = 'none';
+    showGraphError('图谱加载失败，请刷新重试或缩短时间范围');
   } finally {
     document.getElementById('loading').style.display = 'none';
   }
+}
+
+function showGraphError(message) {
+  const error = document.getElementById('graphError');
+  error.textContent = message;
+  error.style.display = 'block';
+}
+
+function clearGraphError() {
+  const error = document.getElementById('graphError');
+  error.textContent = '';
+  error.style.display = 'none';
+}
+
+function filterGraphData(data, connectedOnly) {
+  if (!connectedOnly) return data;
+
+  const connectedIds = new Set();
+  data.edges.forEach(edge => {
+    if (edge.source != null && edge.target != null) {
+      connectedIds.add(String(edge.source));
+      connectedIds.add(String(edge.target));
+    }
+  });
+
+  const nodes = data.nodes.filter(node => connectedIds.has(String(node.id)));
+  const nodeIds = new Set(nodes.map(node => String(node.id)));
+  const edges = data.edges.filter(edge =>
+    nodeIds.has(String(edge.source)) && nodeIds.has(String(edge.target))
+  );
+  return { nodes, edges };
+}
+
+function renderCurrentGraph() {
+  const connectedOnly = document.getElementById('connectedOnly').checked;
+  const data = filterGraphData(rawGraphData, connectedOnly);
+  graphData = data;
+
+  document.getElementById('nodeCount').textContent = data.nodes.length;
+  document.getElementById('edgeCount').textContent = data.edges.length;
+  document.getElementById('emptyState').style.display = data.nodes.length === 0 ? 'block' : 'none';
+
+  if (simulation) simulation.stop();
+  if (data.nodes.length === 0) {
+    document.getElementById('graph').innerHTML = '';
+    return;
+  }
+  renderGraph(data);
 }
 
 // ── Render Graph ──────────────────────────────────────
