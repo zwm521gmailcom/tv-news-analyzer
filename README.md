@@ -10,7 +10,7 @@
 ![DB](https://img.shields.io/badge/SQLite-local-003B57)
 ![Data](https://img.shields.io/badge/data-local--only-blue)
 ![AI](https://img.shields.io/badge/AI-MiniMax--M3-cc785c)
-![Version](https://img.shields.io/badge/version-v1.2.3-blue)
+![Version](https://img.shields.io/badge/version-v1.2.4-blue)
 
 ---
 
@@ -528,6 +528,19 @@ Every news fed to AI has a `[08-20 12:14 · 2h ago]` marker; AI anchors numerica
 ---
 
 ## 📦 Release Notes
+
+### v1.2.4 (2026-08-25) — Insight Time-Series & AI Trading UI
+
+**Highlights**:
+- 🕒 **Time-series quality**: period insights now evaluate the requested window instead of the database's total history span, and expose coverage, cutoff, freshness, trend, and theme changes.
+- 🧭 **Evidence continuity**: history is ordered by news period, prompt sampling keeps urgent/recent evidence across markets, and global narrative news includes absolute and relative timestamps.
+- 🧩 **Clearer insight layout**: `/timeline` separates period insight from global narrative, surfaces data status and changes, handles API errors, and safely renders dynamic content.
+- 🤖 **AI trading UI**: redesigned overview, decision, position, history, and reflection views with clearer status, filters, and execution context.
+- 🕸️ **Relationship graph**: improved graph layout, labels, filtering, and empty/error states.
+
+**Validation**:
+- 12 dedicated insight and timeline regression tests pass.
+- `/`, `/timeline`, and `/graph` verified through the local service.
 
 ### v1.2.0 (2026-08-24) — AI Autonomous Trading Agent
 
