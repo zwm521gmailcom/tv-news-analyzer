@@ -213,6 +213,13 @@
           alert_title: '⚠️ 系统存在历史告警',
           alert_sub: '请打开“决策”或“持仓”标签查看具体失败原因。',
         },
+        detail: {
+          summary_total: '总数',
+          filter_all: '全部',
+          expand_details: '展开详情',
+          performance_ticker: '按 ticker 表现',
+          performance_horizon: '按 horizon 表现',
+        },
         note: '⚠️ AI 全自动：用户只观察 + 紧急暂停。所有决策 / 平仓 / 仓位大小由 AI 自主完成。',
       },
       backup: {
@@ -544,6 +551,13 @@
           failure_title: '🚨 AI scheduler needs attention',
           alert_title: '⚠️ System has an active alert',
           alert_sub: 'Open Decisions or Positions to inspect the exact failure.',
+        },
+        detail: {
+          summary_total: 'Total',
+          filter_all: 'All',
+          expand_details: 'Expand details',
+          performance_ticker: 'Performance by ticker',
+          performance_horizon: 'Performance by horizon',
         },
         note: '⚠️ AI fully autonomous: user is observer + emergency pause. All decisions/closes/sizing are AI-driven.',
       },

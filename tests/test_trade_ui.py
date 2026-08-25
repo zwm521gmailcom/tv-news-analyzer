@@ -58,6 +58,40 @@ class TradeUiRegressionTest(unittest.TestCase):
         self.assertIn("@media (max-width: 720px)", self.html)
         self.assertRegex(self.html, r"\.schedule-list\s*\{[^}]*display:\s*flex")
 
+    def test_detail_tabs_have_summary_filter_and_body_regions(self):
+        for tab in ("decisions", "positions", "history"):
+            self.assertIn(f'id="{tab}Summary"', self.html)
+            self.assertIn(f'id="{tab}Filters"', self.html)
+            self.assertIn(f'id="{tab}List"', self.html)
+        self.assertIn('id="reflectionSummary"', self.html)
+        self.assertIn('id="reflectionList"', self.html)
+        self.assertIn('id="byTickerTable"', self.html)
+        self.assertIn('id="byHorizonTable"', self.html)
+
+    def test_detail_tabs_use_compact_and_expandable_layout_hooks(self):
+        for class_name in ("detail-toolbar", "detail-metrics", "data-table", "expandable-row"):
+            self.assertIn(f".{class_name}", self.html)
+        self.assertIn("<details", self.js)
+        self.assertIn("<summary", self.js)
+
+    def test_detail_renderers_keep_filtering_and_summary_boundaries(self):
+        for function_name in (
+            "setDetailOptions",
+            "renderDecisionSummary",
+            "renderPositionSummary",
+            "renderHistorySummary",
+            "renderReflectionSummary",
+            "renderPerformanceTable",
+        ):
+            self.assertRegex(self.js, rf"function\s+{function_name}\s*\(")
+        self.assertIn("decisionFilter", self.js)
+        self.assertIn("positionStatusFilter", self.js)
+        self.assertIn("historyResultFilter", self.js)
+
+    def test_detail_copy_has_bilingual_labels(self):
+        for key in ("summary_total", "filter_all", "expand_details", "performance_ticker"):
+            self.assertGreaterEqual(self.i18n.count(key), 2, key)
+
 
 if __name__ == "__main__":
     unittest.main()
