@@ -449,10 +449,10 @@ def _make_news_text_6h(news_items, limit=30):
     return "\n".join(lines)
 
 
-def _make_news_text_24h(news_items, limit=60):
-    """v3：过去 24h summary — 仅标题 + market（精简，背景全貌）。"""
+def _make_news_text_24h(news_items, limit=60, now=None):
+    """过去 24h 全景摘要；每条标题都保留绝对时间和相对时间。"""
     import time as _t
-    now = int(_t.time())
+    now = int(_t.time()) if now is None else int(now)
     cutoff = now - 24 * 3600
     recent = [n for n in news_items if (n.get("published") or 0) >= cutoff]
     recent.sort(key=lambda n: (-(n.get("urgency") or 0), -(n.get("published") or 0)))
@@ -460,8 +460,28 @@ def _make_news_text_24h(news_items, limit=60):
     for n in recent[:limit]:
         market = n.get("market") or "?"
         title = (n.get("title") or "")[:80]
-        lines.append(f"  - [{market}] {title}")
+        ts = n.get("published") or 0
+        age = max(0, now - int(ts)) if ts else 0
+        if age < 3600:
+            rel = f"{age // 60}分钟前"
+        elif age < 86400:
+            rel = f"{age // 3600}小时前"
+        else:
+            rel = f"{age // 86400}天前"
+        abs_ts = _t.strftime("%m-%d %H:%M", _t.localtime(ts)) if ts else "?时间"
+        lines.append(f"  - [{abs_ts} · {rel}] [{market}] {title}")
     return "\n".join(lines)
+
+
+def _news_coverage_hours(news_items, now=None):
+    """返回本轮输入新闻实际覆盖的时间跨度，最多按 24h 计。"""
+    now = int(time.time()) if now is None else int(now)
+    timestamps = [int(n.get("published")) for n in news_items if n.get("published")]
+    if not timestamps:
+        return 0.0
+    start = max(now - 24 * 3600, min(timestamps))
+    end = min(now, max(timestamps))
+    return round(max(0, end - start) / 3600.0, 2)
 
 
 def _make_detailed_news_for_symbols(news_items, symbol_graph, top_n=3):
@@ -619,10 +639,10 @@ async def _generate_with_scoring(
     """
     news_count = len(news_items)
     symbol_count = len(symbol_graph)
-    hour_count = time_patterns.get("total_events", 0) // max(1, news_count) * 24 if news_count > 0 else 0
+    hour_count = _news_coverage_hours(news_items)
 
     # 前置评分
-    pre = await _agent_pre_check(news_count, symbol_count, 24)
+    pre = await _agent_pre_check(news_count, symbol_count, hour_count)
     print(f"[Agent-前置] score={pre['score']:.1f} pass={pre['pass']} reason={pre['reason']}")
     if not pre["pass"]:
         print(f"[Agent-前置] 警告：{pre['suggestion']}")
