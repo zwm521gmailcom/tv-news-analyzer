@@ -252,7 +252,7 @@
           }
           $('riskSummarySub').textContent = psJ.alert && psJ.alert.active
             ? t('trade.banner.alert_sub')
-            : t('trade.risk.safe_sub');
+            : t('trade.risk_safe_sub');
         } else {
           renderScheduleList(null);
           renderSystemBanner(j, null);
@@ -721,6 +721,298 @@
     }
     html += '</div>';
     return html;
+  }
+
+  // ── Detail workspace overrides ──
+  // The original row renderers remain as compatibility fallbacks; these compact
+  // renderers are the active layout for the four detail tabs.
+  let decisionsData = [];
+  let positionsData = [];
+  let historyData = [];
+  let reflectionsData = [];
+
+  function detailMetric(label, value, tone = '') {
+    return `<div class="detail-metric"><div class="detail-metric-label">${escapeHtml(label)}</div><div class="detail-metric-value ${tone}">${escapeHtml(value)}</div></div>`;
+  }
+
+  function setDetailOptions(selectId, values, labels = {}) {
+    const el = $(selectId);
+    if (!el) return;
+    const current = el.value || 'all';
+    const unique = [...new Set(values.filter(v => v != null && String(v) !== '').map(String))];
+    el.innerHTML = `<option value="all">${escapeHtml(t('trade.detail.filter_all'))}</option>` + unique.map(value => `<option value="${escapeHtml(value)}">${escapeHtml(labels[value] || value)}</option>`).join('');
+    el.value = unique.includes(current) ? current : 'all';
+  }
+
+  function bindDetailFilter(selectId, render) {
+    const el = $(selectId);
+    if (!el || el.dataset.bound === '1') return;
+    el.dataset.bound = '1';
+    el.addEventListener('change', render);
+  }
+
+  function bindNewsLinks(list) {
+    list.querySelectorAll('[data-news-id]').forEach(el => {
+      el.addEventListener('click', () => openNewsModal(el.dataset.newsId));
+    });
+  }
+
+  function renderDecisionSummary(items = decisionsData) {
+    const pending = items.filter(d => d.status === 'pending').length;
+    const executed = items.filter(d => d.status === 'executed').length;
+    const holding = items.filter(d => d.decision_type === 'holding_advice').length;
+    $('decisionsSummary').innerHTML = [
+      detailMetric('总决策', items.length),
+      detailMetric('待执行', pending, pending ? 'red' : ''),
+      detailMetric('已执行', executed, executed ? 'green' : ''),
+      detailMetric('持仓建议', holding),
+    ].join('');
+  }
+
+  function decisionFiltered() {
+    const status = $('decisionStatusFilter')?.value || 'all';
+    const type = $('decisionTypeFilter')?.value || 'all';
+    const direction = $('decisionDirectionFilter')?.value || 'all';
+    const horizon = $('decisionHorizonFilter')?.value || 'all';
+    return decisionsData.filter(d =>
+      (status === 'all' || d.status === status) &&
+      (type === 'all' || d.decision_type === type) &&
+      (direction === 'all' || d.direction === direction) &&
+      (horizon === 'all' || d.horizon === horizon)
+    );
+  }
+
+  function compactDecisionRow(d) {
+    const conf = Math.round(Number(d.confidence || 0) * 100);
+    const direction = d.direction === 'long' ? '做多' : '做空';
+    const type = d.decision_type === 'recommendation' ? '推荐开仓' : '持仓建议';
+    const statusMap = {pending:'待执行', executed:'已执行', skipped:'已跳过', failed:'执行失败', cancelled:'已取消'};
+    const status = statusMap[d.status] || d.status || '—';
+    const horizonMap = {daily:'日内', '3day':'3日', weekly:'周内', monthly:'月内'};
+    const action = {open:'开仓', close:'平仓', hold:'持有', trim:'减仓'}[d.action] || d.action || '—';
+    const reason = escapeHtml(d.reasoning || '—');
+    const news = (d.supporting_news_ids || []).map(id => `<button class="badge" style="background:var(--blue-subtle);color:var(--blue);cursor:pointer;margin-right:4px;" data-news-id="${escapeHtml(id)}">#${escapeHtml(id)}</button>`).join('');
+    const detail = `<div><strong>AI 推理：</strong>${reason}</div>
+      ${d.supporting_themes?.length ? `<div><strong>支持主题：</strong>${d.supporting_themes.map(escapeHtml).join(' · ')}</div>` : ''}
+      ${d.risks?.length ? `<div style="color:var(--red);"><strong>风险：</strong>${d.risks.map(escapeHtml).join(' · ')}</div>` : ''}
+      ${news ? `<div><strong style="color:var(--blue);">📰 新闻：</strong>${news}</div>` : ''}
+      <div><strong>候选池：</strong>${d.universe_size ?? '—'} 个${d.candidate_tickers?.length ? ` · ${d.candidate_tickers.slice(0, 5).map(escapeHtml).join(', ')}${d.candidate_tickers.length > 5 ? ' …' : ''}` : ''}</div>
+      ${d.execution_error ? `<div style="color:var(--red);"><strong>执行错误：</strong>${escapeHtml(d.execution_error)}</div>` : ''}`;
+    return `<div class="data-table-row decision-grid expandable-row">
+      <div class="data-table-cell primary">${escapeHtml(d.ticker || '—')}<span class="subline">${type}${d.tv_ticker && d.tv_ticker !== d.ticker ? ` · ${escapeHtml(d.tv_ticker)}` : ''}</span></div>
+      <div class="data-table-cell"><span class="badge" style="background:var(--bg-primary);color:var(--text-secondary);">${escapeHtml(action)}</span></div>
+      <div class="data-table-cell"><span class="badge ${d.direction === 'long' ? 'long' : 'short'}">${direction}</span></div>
+      <div class="data-table-cell mono">${conf}%</div>
+      <div class="data-table-cell">${escapeHtml(horizonMap[d.horizon] || d.horizon || '—')}</div>
+      <div class="data-table-cell"><span class="badge ${escapeHtml(d.status || '')}">${escapeHtml(status)}</span></div>
+      <div class="data-table-cell"><strong>${escapeHtml(d.decision_date || '—')}</strong><span class="subline">${fmtDate(d.created_at)}</span></div>
+      <div class="expandable-row"><details><summary>${escapeHtml(t('trade.detail.expand_details'))}</summary><div class="expandable-content">${detail}</div></details></div>
+    </div>`;
+  }
+
+  function renderDecisionTable() {
+    const items = decisionFiltered();
+    renderDecisionSummary(items);
+    $('decisionsCount').textContent = `${items.length} / ${decisionsData.length} 条`;
+    $('decisionsList').innerHTML = items.length
+      ? `<div class="data-table-head decision-grid"><span>标的 / 类型</span><span>动作</span><span>方向</span><span>信心</span><span>周期</span><span>状态</span><span>日期</span></div>${items.map(compactDecisionRow).join('')}`
+      : renderEmpty('🧠', decisionsData.length ? '没有符合筛选条件的决策' : t('trade.empty.no_decisions'));
+    bindNewsLinks($('decisionsList'));
+  }
+
+  async function loadDecisions() {
+    const loading = $('decisionsLoading');
+    loading.style.display = 'block';
+    try {
+      const j = await (await fetch('/api/trade/decisions?limit=80')).json();
+      loading.style.display = 'none';
+      if (!j.ok) { $('decisionsList').innerHTML = renderEmpty('✗', j.error || '加载失败'); return; }
+      decisionsData = Array.isArray(j.decisions) ? j.decisions : [];
+      setDetailOptions('decisionStatusFilter', decisionsData.map(d => d.status), {pending:'待执行', executed:'已执行', skipped:'已跳过', failed:'执行失败', cancelled:'已取消'});
+      setDetailOptions('decisionTypeFilter', decisionsData.map(d => d.decision_type), {recommendation:'推荐开仓', holding_advice:'持仓建议'});
+      setDetailOptions('decisionDirectionFilter', decisionsData.map(d => d.direction), {long:'做多', short:'做空'});
+      setDetailOptions('decisionHorizonFilter', decisionsData.map(d => d.horizon), {daily:'日内', '3day':'3日', weekly:'周内', monthly:'月内'});
+      ['decisionStatusFilter', 'decisionTypeFilter', 'decisionDirectionFilter', 'decisionHorizonFilter'].forEach(id => bindDetailFilter(id, renderDecisionTable));
+      renderDecisionTable();
+    } catch (e) {
+      loading.style.display = 'none';
+      $('decisionsList').innerHTML = renderEmpty('✗', '加载失败: ' + e.message);
+    }
+  }
+
+  function renderPositionSummary(items = positionsData) {
+    const open = items.filter(p => p.current_status === 'open');
+    const closed = items.filter(p => p.current_status === 'closed');
+    const exposure = open.reduce((sum, p) => sum + Number(p.quantity_usd || 0), 0);
+    $('positionsSummary').innerHTML = [detailMetric('全部记录', items.length), detailMetric('当前持仓', open.length, open.length ? 'green' : ''), detailMetric('已平仓', closed.length), detailMetric('当前敞口', fmtMoney(exposure))].join('');
+  }
+
+  function compactPositionRow(p) {
+    const open = p.current_status === 'open';
+    const pnl = open ? Number(p.unrealized_pnl || 0) : Number(p.realized_pnl || 0);
+    const pct = open ? Number(p.unrealized_pnl_pct || 0) : Number(p.realized_pnl_pct || 0);
+    const pnlClass = pnl > 0 ? 'pnl-up' : (pnl < 0 ? 'pnl-down' : '');
+    const price = open ? (p.current_price ? fmtMoney(p.current_price) : '—') : fmtMoney(p.exit_price || 0);
+    const status = open ? '<span class="badge open">持仓中</span>' : '<span class="badge closed">已平仓</span>';
+    const close = open ? `<button class="btn danger" data-close-position="${p.id}">手动平仓</button>` : '';
+    return `<div class="data-table-row position-grid expandable-row">
+      <div class="data-table-cell primary">${escapeHtml(p.ticker || '—')}<span class="subline">${p.tv_ticker && p.tv_ticker !== p.ticker ? escapeHtml(p.tv_ticker) : `position #${p.id}`}</span></div>
+      <div class="data-table-cell"><span class="badge ${p.direction === 'long' ? 'long' : 'short'}">${p.direction === 'long' ? '做多' : '做空'}</span></div>
+      <div class="data-table-cell">${status}</div>
+      <div class="data-table-cell mono">${fmtMoney(p.quantity_usd || 0)}</div>
+      <div class="data-table-cell mono">${fmtMoney(p.entry_price || 0)}<span class="subline">${escapeHtml(p.entry_date || '—')}</span></div>
+      <div class="data-table-cell mono">${price}<span class="subline">${open ? '实时价格' : escapeHtml(p.exit_date || '—')}</span></div>
+      <div class="data-table-cell ${pnlClass}">${fmtMoney(pnl)}<span class="subline">${pct > 0 ? '+' : ''}${pct.toFixed(1)}%</span><div class="inline-actions">${close}</div></div>
+      <div class="expandable-row"><details><summary>${escapeHtml(t('trade.detail.expand_details'))}</summary><div class="expandable-content"><div><strong>离场原因：</strong>${escapeHtml(p.exit_reason || '尚未平仓')}</div><div><strong>持有天数：</strong>${p.days_held ?? '—'} · <strong>决策：</strong>#${escapeHtml(p.decision_id ?? '—')}</div></div></details></div>
+    </div>`;
+  }
+
+  function renderPositionTable() {
+    const status = $('positionStatusFilter')?.value || 'all';
+    const direction = $('positionDirectionFilter')?.value || 'all';
+    const items = positionsData.filter(p => (status === 'all' || p.current_status === status) && (direction === 'all' || p.direction === direction));
+    renderPositionSummary(items);
+    $('positionsCount').textContent = `${items.length} / ${positionsData.length} 条`;
+    $('positionsList').innerHTML = items.length
+      ? `<div class="data-table-head position-grid"><span>标的</span><span>方向</span><span>状态</span><span>仓位</span><span>入场</span><span>当前/离场</span><span>P&L / 操作</span></div>${items.map(compactPositionRow).join('')}`
+      : renderEmpty('💼', positionsData.length ? '没有符合筛选条件的持仓' : t('trade.empty.no_positions'));
+    $('positionsList').querySelectorAll('[data-close-position]').forEach(btn => btn.addEventListener('click', () => onManualClose(parseInt(btn.dataset.closePosition, 10))));
+  }
+
+  async function loadPositions() {
+    const loading = $('positionsLoading');
+    loading.style.display = 'block';
+    try {
+      const j = await (await fetch('/api/trade/positions?limit=100')).json();
+      loading.style.display = 'none';
+      if (!j.ok) { $('positionsList').innerHTML = renderEmpty('✗', j.error || '加载失败'); return; }
+      positionsData = Array.isArray(j.positions) ? j.positions : [];
+      setDetailOptions('positionStatusFilter', positionsData.map(p => p.current_status), {open:'持仓中', closed:'已平仓'});
+      setDetailOptions('positionDirectionFilter', positionsData.map(p => p.direction), {long:'做多', short:'做空'});
+      bindDetailFilter('positionStatusFilter', renderPositionTable);
+      bindDetailFilter('positionDirectionFilter', renderPositionTable);
+      renderPositionTable();
+    } catch (e) {
+      loading.style.display = 'none';
+      $('positionsList').innerHTML = renderEmpty('✗', '加载失败: ' + e.message);
+    }
+  }
+
+  function renderHistorySummary(items = historyData) {
+    const wins = items.filter(h => Number(h.realized_pnl || 0) > 0).length;
+    const pnl = items.reduce((sum, h) => sum + Number(h.realized_pnl || 0), 0);
+    const held = items.length ? items.reduce((sum, h) => sum + Number(h.held_days || 0), 0) / items.length : 0;
+    $('historySummary').innerHTML = [detailMetric('成交笔数', items.length), detailMetric('胜率', items.length ? `${Math.round(wins / items.length * 100)}%` : '—'), detailMetric('累计 P&L', fmtMoney(pnl), pnl > 0 ? 'green' : (pnl < 0 ? 'red' : '')), detailMetric('平均持有', items.length ? `${held.toFixed(1)} 天` : '—')].join('');
+  }
+
+  function compactHistoryRow(h) {
+    const pnl = Number(h.realized_pnl || 0);
+    const pct = Number(h.realized_pnl_pct || 0);
+    const pnlClass = pnl > 0 ? 'pnl-up' : (pnl < 0 ? 'pnl-down' : '');
+    const detail = [
+      h.summary ? `<div><strong>总结：</strong>${escapeHtml(h.summary)}</div>` : '',
+      h.key_turning_point ? `<div style="color:var(--yellow);"><strong>⚡ 转折点：</strong>${escapeHtml(h.key_turning_point)}</div>` : '',
+      h.what_worked?.length ? `<div style="color:var(--green);"><strong>✓ 做对了：</strong>${h.what_worked.map(escapeHtml).join(' · ')}</div>` : '',
+      h.what_didnt?.length ? `<div style="color:var(--red);"><strong>✗ 没做好：</strong>${h.what_didnt.map(escapeHtml).join(' · ')}</div>` : '',
+      h.tags?.length ? `<div><strong>标签：</strong>${h.tags.map(escapeHtml).join(' · ')}</div>` : '',
+    ].filter(Boolean).join('') || '<div>暂无 AI 总结</div>';
+    return `<div class="data-table-row history-grid expandable-row">
+      <div class="data-table-cell primary">${escapeHtml(h.ticker || '—')}<span class="subline">position #${escapeHtml(h.position_id ?? '—')}</span></div>
+      <div class="data-table-cell"><span class="badge ${h.direction === 'long' ? 'long' : 'short'}">${h.direction === 'long' ? '做多' : '做空'}</span></div>
+      <div class="data-table-cell mono">${fmtMoney(h.entry_price || 0)} → ${fmtMoney(h.exit_price || 0)}<span class="subline">${escapeHtml(h.entry_date || '—')} → ${escapeHtml(h.exit_date || '—')}</span></div>
+      <div class="data-table-cell">${escapeHtml(h.held_days ?? '—')}d</div>
+      <div class="data-table-cell ${pnlClass}">${fmtMoney(pnl)}<span class="subline">${pct > 0 ? '+' : ''}${pct.toFixed(1)}%</span></div>
+      <div class="data-table-cell">${h.summary ? '<span class="badge executed">已总结</span>' : '<span class="badge pending">待总结</span>'}</div>
+      <div class="expandable-row"><details><summary>${escapeHtml(t('trade.detail.expand_details'))}</summary><div class="expandable-content">${detail}</div></details></div>
+    </div>`;
+  }
+
+  function renderHistoryTable() {
+    const result = $('historyResultFilter')?.value || 'all';
+    const summary = $('historySummaryFilter')?.value || 'all';
+    const items = historyData.filter(h => {
+      const pnl = Number(h.realized_pnl || 0);
+      const resultState = pnl > 0 ? 'win' : (pnl < 0 ? 'loss' : 'flat');
+      const summaryState = h.summary ? 'summarized' : 'pending';
+      return (result === 'all' || result === resultState) && (summary === 'all' || summary === summaryState);
+    });
+    renderHistorySummary(items);
+    $('historyCount').textContent = `${items.length} / ${historyData.length} 条`;
+    $('historyList').innerHTML = items.length
+      ? `<div class="data-table-head history-grid"><span>标的</span><span>方向</span><span>入场 → 离场</span><span>持有</span><span>收益</span><span>总结</span></div>${items.map(compactHistoryRow).join('')}`
+      : renderEmpty('📜', historyData.length ? '没有符合筛选条件的历史交易' : t('trade.empty.no_history'));
+  }
+
+  async function loadHistory() {
+    const loading = $('historyLoading');
+    loading.style.display = 'block';
+    try {
+      const j = await (await fetch('/api/trade/history?limit=50')).json();
+      loading.style.display = 'none';
+      if (!j.ok) { $('historyList').innerHTML = renderEmpty('✗', j.error || '加载失败'); return; }
+      historyData = Array.isArray(j.history) ? j.history : [];
+      setDetailOptions('historyResultFilter', historyData.map(h => Number(h.realized_pnl || 0) > 0 ? 'win' : (Number(h.realized_pnl || 0) < 0 ? 'loss' : 'flat')), {win:'盈利', loss:'亏损', flat:'持平'});
+      setDetailOptions('historySummaryFilter', historyData.map(h => h.summary ? 'summarized' : 'pending'), {summarized:'已总结', pending:'待总结'});
+      bindDetailFilter('historyResultFilter', renderHistoryTable);
+      bindDetailFilter('historySummaryFilter', renderHistoryTable);
+      renderHistoryTable();
+    } catch (e) {
+      loading.style.display = 'none';
+      $('historyList').innerHTML = renderEmpty('✗', '加载失败: ' + e.message);
+    }
+  }
+
+  function renderReflectionSummary(items = reflectionsData) {
+    const latest = items[0] || {};
+    const avg = Number(latest.avg_pnl || 0);
+    $('reflectionSummary').innerHTML = [detailMetric('反思次数', items.length), detailMetric('最近胜率', items.length ? `${Math.round(Number(latest.win_rate || 0) * 100)}%` : '—'), detailMetric('最近均 P&L', items.length ? fmtMoney(avg) : '—', avg > 0 ? 'green' : (avg < 0 ? 'red' : '')), detailMetric('最近应用', items.length ? `${Number(latest.applied_count || 0)} 次` : '—')].join('');
+  }
+
+  function compactReflectionRow(s) {
+    const avg = Number(s.avg_pnl || 0);
+    const patterns = Object.entries(s.confidence_in_patterns || {}).sort((a, b) => b[1] - a[1]).map(([tag, score]) => `${escapeHtml(tag)} ${(Number(score) * 100).toFixed(0)}%`).join(' · ');
+    const adjustments = (s.adjustments || []).map(a => `<div>${escapeHtml(a.type || '')} · ${escapeHtml(a.tag || '—')} · w=${Number(a.weight || 0).toFixed(2)} · ${escapeHtml(a.description || '')}</div>`).join('') || '（无调整）';
+    return `<div class="data-table-row reflection-grid expandable-row">
+      <div class="data-table-cell primary">${escapeHtml(s.adjustment_date || '—')}</div><div class="data-table-cell">${escapeHtml(s.total_trades ?? '—')} 笔</div><div class="data-table-cell">${Math.round(Number(s.win_rate || 0) * 100)}%</div><div class="data-table-cell ${avg > 0 ? 'pnl-up' : (avg < 0 ? 'pnl-down' : '')}">${fmtMoney(avg)}<span class="subline">均值</span></div><div class="data-table-cell"><span class="subline">最佳 ${escapeHtml(s.best_tag || '—')}</span><span class="subline">最差 ${escapeHtml(s.worst_tag || '—')}</span></div>
+      <div class="expandable-row"><details><summary>${escapeHtml(t('trade.detail.expand_details'))}</summary><div class="expandable-content"><div><strong>调整建议：</strong>${adjustments}</div>${patterns ? `<div><strong>模式信心：</strong>${patterns}</div>` : ''}${s.reasoning ? `<div><strong>反思：</strong>${escapeHtml(s.reasoning)}</div>` : ''}</div></details></div>
+    </div>`;
+  }
+
+  function renderPerformanceTable(items, kind) {
+    if (!items?.length) return renderEmpty('📊', '暂无成交');
+    return `<div class="data-table performance-table"><div class="data-table-head performance-grid"><span>${kind === 'ticker' ? 'Ticker' : 'Horizon'}</span><span>交易笔数</span><span>胜率</span><span>累计 P&L</span><span>平均持有</span></div>${items.map(it => { const pnl = Number(it.total_pnl || 0); const wr = it.total ? Math.round(Number(it.wins || 0) / it.total * 100) : 0; return `<div class="data-table-row performance-grid"><div class="data-table-cell primary">${escapeHtml(kind === 'ticker' ? it.ticker : it.horizon)}<span class="subline">${it.direction ? escapeHtml(it.direction.toUpperCase()) : ''}</span></div><div class="data-table-cell">${it.total} 笔</div><div class="data-table-cell">${wr}%<span class="subline">盈 ${it.wins} / 亏 ${it.losses}</span></div><div class="data-table-cell ${pnl > 0 ? 'pnl-up' : (pnl < 0 ? 'pnl-down' : '')}">${fmtMoney(pnl)}<span class="subline">均 ${fmtMoney(it.avg_pnl || 0)}</span></div><div class="data-table-cell">${Number(it.avg_held_days || 0).toFixed(1)} 天<span class="subline">均 ${Number(it.avg_pnl_pct || 0) > 0 ? '+' : ''}${Number(it.avg_pnl_pct || 0).toFixed(1)}%</span></div></div>`; }).join('')}</div>`;
+  }
+
+  async function loadReflection() {
+    const loading = $('reflectionLoading');
+    loading.style.display = 'block';
+    try {
+      const j = await (await fetch('/api/trade/reflections?limit=20')).json();
+      loading.style.display = 'none';
+      if (!j.ok) { $('reflectionList').innerHTML = renderEmpty('✗', j.error || '加载失败'); }
+      else {
+        reflectionsData = Array.isArray(j.reflections) ? j.reflections : [];
+        renderReflectionSummary(reflectionsData);
+        $('reflectionList').innerHTML = reflectionsData.length ? `<div class="data-table-head reflection-grid"><span>日期</span><span>交易</span><span>胜率</span><span>平均 P&L</span><span>最佳 / 最差</span></div>${reflectionsData.map(compactReflectionRow).join('')}` : renderEmpty('🪞', t('trade.empty.no_reflection'));
+      }
+    } catch (e) {
+      loading.style.display = 'none';
+      $('reflectionList').innerHTML = renderEmpty('✗', '加载失败: ' + e.message);
+    }
+    await loadPerformanceTables();
+  }
+
+  async function loadPerformanceTables() {
+    const ticker = $('byTickerTable');
+    const horizon = $('byHorizonTable');
+    try {
+      const j = await (await fetch('/api/trade/by_ticker')).json();
+      ticker.innerHTML = j.ok ? renderPerformanceTable(j.items || [], 'ticker') : renderEmpty('✗', j.error || '加载失败');
+    } catch (e) { ticker.innerHTML = renderEmpty('✗', e.message); }
+    try {
+      const j = await (await fetch('/api/trade/by_horizon')).json();
+      horizon.innerHTML = j.ok ? renderPerformanceTable(j.items || [], 'horizon') : renderEmpty('✗', j.error || '加载失败');
+    } catch (e) { horizon.innerHTML = renderEmpty('✗', e.message); }
   }
 
   // ── 工具函数 ──

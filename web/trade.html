@@ -173,9 +173,53 @@ body { background: var(--bg-primary); color: var(--text-primary); font-family: v
 .control-sub { color:var(--text-muted); font-size:11px; margin-top:4px; }
 .control-panel .actions-grid { justify-content:flex-end; }
 
+/* Detail workspaces */
+.detail-heading { display:flex; align-items:flex-end; justify-content:space-between; gap:18px; margin-bottom:14px; }
+.detail-heading h2 { font-size:18px; line-height:1.25; }
+.detail-heading p { color:var(--text-muted); font-size:12px; margin-top:5px; }
+.detail-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin-bottom:14px; }
+.detail-metric { background:var(--bg-card); border:1px solid var(--border-card); border-radius:10px; padding:12px 14px; min-width:0; }
+.detail-metric-label { color:var(--text-muted); font-size:11px; }
+.detail-metric-value { font-family:var(--font-mono); font-size:19px; font-weight:700; margin-top:5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.detail-metric-value.green { color:var(--green); }
+.detail-metric-value.red { color:var(--red); }
+.detail-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 12px; background:var(--bg-card); border:1px solid var(--border-card); border-radius:10px; margin-bottom:12px; }
+.detail-toolbar-label { color:var(--text-muted); font-size:11px; font-weight:700; margin-right:2px; }
+.detail-select { min-width:112px; padding:7px 9px; border:1px solid var(--border); border-radius:7px; background:var(--bg-primary); color:var(--text-primary); font:inherit; font-size:12px; }
+.detail-count { color:var(--text-muted); font-size:11px; margin-left:auto; }
+.data-table-wrap { overflow-x:auto; border:1px solid var(--border-card); border-radius:12px; background:var(--bg-card); }
+.data-table { min-width:820px; }
+.data-table-head, .data-table-row { display:grid; align-items:center; gap:10px; padding:11px 14px; }
+.data-table-head { color:var(--text-muted); font-size:10px; text-transform:uppercase; letter-spacing:.5px; font-weight:700; background:rgba(113,50,245,.06); border-bottom:1px solid var(--border-card); }
+.data-table-row { min-height:62px; border-bottom:1px solid rgba(255,255,255,.05); }
+.data-table-row:last-child { border-bottom:none; }
+.data-table-cell { min-width:0; font-size:12px; color:var(--text-secondary); }
+.data-table-cell strong { color:var(--text-primary); }
+.data-table-cell.mono { font-family:var(--font-mono); }
+.data-table-cell.right { text-align:right; }
+.data-table-cell.primary { color:var(--text-primary); font-weight:700; }
+.data-table-cell .subline { display:block; color:var(--text-muted); font-size:10px; margin-top:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.decision-grid { grid-template-columns:1.35fr .72fr .72fr .82fr .8fr .8fr 1fr; }
+.position-grid { grid-template-columns:1.25fr .68fr .78fr .85fr 1.2fr 1.2fr 1.1fr; }
+.history-grid { grid-template-columns:1.1fr .68fr 1.5fr .75fr 1fr .9fr; }
+.reflection-grid { grid-template-columns:1fr .7fr .7fr 1fr 1.1fr; }
+.expandable-row { grid-column:1 / -1; margin-top:2px; }
+.expandable-row details { border-top:1px solid rgba(255,255,255,.05); padding-top:8px; }
+.expandable-row summary { color:var(--purple); cursor:pointer; font-size:11px; list-style-position:inside; }
+.expandable-content { display:grid; gap:8px; margin-top:8px; padding:10px; border-radius:8px; background:var(--bg-primary); color:var(--text-secondary); font-size:12px; line-height:1.6; }
+.expandable-content strong { color:var(--text-primary); }
+.inline-actions { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.inline-actions .btn { padding:5px 9px; font-size:11px; }
+.performance-section { margin-top:18px; }
+.performance-section h3 { font-size:13px; color:var(--text-primary); margin-bottom:9px; }
+.performance-table { min-width:600px; }
+.performance-grid { grid-template-columns:1.25fr .72fr .72fr 1fr 1fr; }
+.empty-table { padding:34px 16px; }
+
 @media (max-width: 900px) {
   .metric-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .dashboard-grid { grid-template-columns:1fr; }
+  .detail-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .control-panel { align-items:flex-start; flex-direction:column; }
   .control-panel .actions-grid { justify-content:flex-start; }
 }
@@ -192,6 +236,13 @@ body { background: var(--bg-primary); color: var(--text-primary); font-family: v
   .schedule-status { grid-column:2; text-align:left; min-width:0; }
   .tabs { overflow-x:auto; }
   .tab { white-space:nowrap; padding-left:12px; padding-right:12px; }
+  .detail-heading { align-items:flex-start; flex-direction:column; gap:6px; }
+  .detail-metrics { gap:8px; }
+  .detail-metric { padding:10px 11px; }
+  .detail-metric-value { font-size:16px; }
+  .detail-toolbar { align-items:stretch; }
+  .detail-select { flex:1 1 130px; min-width:0; }
+  .detail-count { flex-basis:100%; margin-left:0; }
 }
 </style>
 <script defer src="/static/shared-ui.js"></script>
@@ -299,32 +350,53 @@ body { background: var(--bg-primary); color: var(--text-primary); font-family: v
 
   <!-- Decisions -->
   <div class="tab-panel" id="panel-decisions">
-    <div class="loading" id="decisionsLoading">加载中…</div>
-    <div class="list" id="decisionsList"></div>
+    <div class="detail-heading"><div><h2>🧠 决策记录</h2><p>查看 Advisor 的方向、置信度和执行状态</p></div></div>
+    <div class="detail-metrics" id="decisionsSummary"></div>
+    <div class="detail-toolbar" id="decisionsFilters">
+      <span class="detail-toolbar-label">筛选</span>
+      <select class="detail-select" id="decisionStatusFilter" aria-label="决策状态"><option value="all">全部状态</option></select>
+      <select class="detail-select" id="decisionTypeFilter" aria-label="决策类型"><option value="all">全部类型</option></select>
+      <select class="detail-select" id="decisionDirectionFilter" aria-label="决策方向"><option value="all">全部方向</option></select>
+      <select class="detail-select" id="decisionHorizonFilter" aria-label="决策周期"><option value="all">全部周期</option></select>
+      <span class="detail-count" id="decisionsCount">—</span>
+    </div>
+    <div class="data-table-wrap"><div class="loading" id="decisionsLoading">加载中…</div><div class="data-table" id="decisionsList"></div></div>
   </div>
 
   <!-- Positions -->
   <div class="tab-panel" id="panel-positions">
-    <div class="loading" id="positionsLoading">加载中…</div>
-    <div class="list" id="positionsList"></div>
+    <div class="detail-heading"><div><h2>💼 持仓监控</h2><p>当前仓位、价格变化和风险暴露集中查看</p></div></div>
+    <div class="detail-metrics" id="positionsSummary"></div>
+    <div class="detail-toolbar" id="positionsFilters">
+      <span class="detail-toolbar-label">筛选</span>
+      <select class="detail-select" id="positionStatusFilter" aria-label="持仓状态"><option value="all">全部状态</option></select>
+      <select class="detail-select" id="positionDirectionFilter" aria-label="持仓方向"><option value="all">全部方向</option></select>
+      <span class="detail-count" id="positionsCount">—</span>
+    </div>
+    <div class="data-table-wrap"><div class="loading" id="positionsLoading">加载中…</div><div class="data-table" id="positionsList"></div></div>
   </div>
 
   <!-- History -->
   <div class="tab-panel" id="panel-history">
-    <div class="loading" id="historyLoading">加载中…</div>
-    <div class="list" id="historyList"></div>
+    <div class="detail-heading"><div><h2>📜 成交历史</h2><p>复盘已完成交易的收益、持有时间和 AI 总结</p></div></div>
+    <div class="detail-metrics" id="historySummary"></div>
+    <div class="detail-toolbar" id="historyFilters">
+      <span class="detail-toolbar-label">筛选</span>
+      <select class="detail-select" id="historyResultFilter" aria-label="历史结果"><option value="all">全部结果</option></select>
+      <select class="detail-select" id="historySummaryFilter" aria-label="总结状态"><option value="all">全部总结状态</option></select>
+      <span class="detail-count" id="historyCount">—</span>
+    </div>
+    <div class="data-table-wrap"><div class="loading" id="historyLoading">加载中…</div><div class="data-table" id="historyList"></div></div>
   </div>
 
   <!-- Reflection -->
   <div class="tab-panel" id="panel-reflection">
-    <div class="loading" id="reflectionLoading">加载中…</div>
-    <div class="list" id="reflectionList"></div>
+    <div class="detail-heading"><div><h2>🪞 反思与调整</h2><p>查看 Reflector 的策略反馈及按标的、周期的表现</p></div></div>
+    <div class="detail-metrics" id="reflectionSummary"></div>
+    <div class="data-table-wrap"><div class="loading" id="reflectionLoading">加载中…</div><div class="data-table" id="reflectionList"></div></div>
 
-    <h3 style="margin: 24px 0 12px; font-size: 14px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">📊 按 ticker 表现</h3>
-    <div id="byTickerTable" class="loading">加载中…</div>
-
-    <h3 style="margin: 24px 0 12px; font-size: 14px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">📊 按 horizon 表现</h3>
-    <div id="byHorizonTable" class="loading">加载中…</div>
+    <div class="performance-section"><h3>📊 按 ticker 表现</h3><div id="byTickerTable" class="data-table-wrap"><div class="loading">加载中…</div></div></div>
+    <div class="performance-section"><h3>📊 按 horizon 表现</h3><div id="byHorizonTable" class="data-table-wrap"><div class="loading">加载中…</div></div></div>
   </div>
 </main>
 
