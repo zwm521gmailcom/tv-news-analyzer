@@ -50,6 +50,87 @@
     setTimeout(() => el.classList.remove('show'), ms);
   }
 
+  const scheduleRoleOrder = ['global_narrative', 'review', 'period_insights', 'trade_daily', 'trade_reflector'];
+
+  function nextRunLabel(role, info, nowMs = Date.now()) {
+    const at = Number(info && info.last_run_at);
+    const now = new Date(nowMs);
+    if (role === 'global_narrative' || role === 'review') {
+      if (at > 1000000000) {
+        const nextAt = at * 1000 + 6 * 60 * 60 * 1000;
+        if (nextAt > nowMs) return `下次约 ${fmtDate(nextAt / 1000).slice(11)}`;
+      }
+      return '下一轮由调度器检查';
+    }
+    const dailyTimes = {
+      period_insights: [4, 0],
+      trade_daily: [4, 1],
+      trade_reflector: [23, 0],
+    };
+    const target = dailyTimes[role];
+    if (!target) return info.schedule || '按计划';
+    const next = new Date(now);
+    next.setHours(target[0], target[1], 0, 0);
+    if (next.getTime() <= nowMs) next.setDate(next.getDate() + 1);
+    return `下次 ${String(target[0]).padStart(2, '0')}:${String(target[1]).padStart(2, '0')}`;
+  }
+
+  function renderSystemBanner(status, phaseData) {
+    const banner = $('systemBanner');
+    if (!banner) return;
+    const paused = Boolean(status && status.risk && status.risk.ai_paused);
+    const roles = phaseData && phaseData.roles ? Object.values(phaseData.roles) : [];
+    const failed = roles.filter(info => info.status === 'fail' || Number(info.fail_count) > 0);
+    const alertActive = Boolean(phaseData && phaseData.alert && phaseData.alert.active);
+    let state = 'ok';
+    let title = t('trade.status.running');
+    let sub = t('trade.banner.running_sub');
+    if (paused) {
+      state = 'paused';
+      title = t('trade.status.paused');
+      sub = t('trade.banner.paused_sub');
+    } else if (failed.length) {
+      state = 'fail';
+      title = t('trade.banner.failure_title');
+      sub = `${failed.length} 个调度角色需要处理：${failed.map(info => info.label).join('、')}`;
+    } else if (alertActive) {
+      state = 'warning';
+      title = t('trade.banner.alert_title');
+      sub = t('trade.banner.alert_sub');
+    }
+    banner.dataset.state = state;
+    $('systemBannerTitle').textContent = title;
+    $('systemBannerSub').textContent = sub;
+    $('systemBannerUpdated').textContent = `${t('trade.banner.updated')} ${fmtDate(Date.now() / 1000)}`;
+  }
+
+  function renderScheduleList(roles) {
+    const list = $('scheduleList');
+    if (!list) return;
+    list.innerHTML = scheduleRoleOrder.map(role => {
+      const info = roles && roles[role] ? roles[role] : {
+        label: role,
+        emoji: '•',
+        schedule: '—',
+        status: 'never_run',
+        fail_count: 0,
+      };
+      const at = Number(info.last_run_at);
+      const validAt = at > 1000000000;
+      const state = info.status === 'fail' || Number(info.fail_count) > 0 ? 'fail' : (validAt && info.status === 'ok' ? 'ok' : 'never');
+      const statusLabel = state === 'ok' ? t('trade.phase.status_ok') : (state === 'fail' ? t('trade.phase.status_fail') : t('trade.phase.status_never'));
+      const lastRun = validAt ? `${timeAgo(at)}前` : t('trade.phase.status_never');
+      const failure = Number(info.fail_count) > 0 ? ` · ${t('trade.phase.fail_count')}×${info.fail_count}` : '';
+      const duration = info.duration_ms != null ? ` · ${info.duration_ms < 1000 ? info.duration_ms + 'ms' : (info.duration_ms / 1000).toFixed(1) + 's'}` : '';
+      const error = state === 'fail' && info.error_msg ? ` · ${escapeHtml(info.error_msg)}` : '';
+      return `<div class="schedule-item ${state}">
+        <div class="schedule-icon">${escapeHtml(info.emoji || '•')}</div>
+        <div class="schedule-copy"><div class="schedule-name">${escapeHtml(info.label || role)}</div><div class="schedule-meta">${escapeHtml(info.schedule || '按计划')} · ${escapeHtml(nextRunLabel(role, info))}${error}</div></div>
+        <div class="schedule-status"><strong>${statusLabel}</strong><small>${lastRun}${failure}${duration}</small></div>
+      </div>`;
+    }).join('');
+  }
+
   // ── Tab 切换 ──
   document.querySelectorAll('.tab').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -81,27 +162,18 @@
       if (!j.ok) { showToast(j.error || '加载失败'); return; }
       statusCache = j;
 
-      // AI status
-      const paused = j.risk.ai_paused;
-      const aiVal = $('aiStatusValue');
-      const aiSub = $('aiStatusSub');
-      if (paused) {
-        aiVal.textContent = t('trade.status.paused');
-        aiVal.className = 'card-value red';
-        aiSub.textContent = '已拒绝所有 AI 角色运行';
-      } else {
-        aiVal.textContent = t('trade.status.running');
-        aiVal.className = 'card-value green';
-        aiSub.textContent = '5 角色闭环运行中';
-      }
+      renderSystemBanner(j, null);
 
       // Open count + 持仓聚合 (position_stats)
       const maxPos = j.limits.max_positions;
+      const currentOpen = Number.isFinite(Number(j.risk.current_open_positions))
+        ? Number(j.risk.current_open_positions)
+        : 0;
       if (maxPos == null) {
-        $('openCount').textContent = `${j.risk.current_open_positions} / ∞`;
+        $('openCount').textContent = `${currentOpen} / ∞`;
         $('openSub').textContent = '无持仓上限';
       } else {
-        $('openCount').textContent = `${j.risk.current_open_positions} / ${maxPos}`;
+        $('openCount').textContent = `${currentOpen} / ${maxPos}`;
         $('openSub').textContent = `同时持仓上限 ${maxPos}`;
       }
 
@@ -141,7 +213,6 @@
 
       // Limits
       $('maxPos').textContent = fmtMoney(j.limits.max_position_usd);
-      $('maxPosSub').textContent = '单笔最大 USD';
       $('maxTicker').textContent = fmtMoney(j.limits.max_ticker_usd);
       $('maxDailyLoss').textContent = fmtMoney(j.limits.max_daily_loss);
 
@@ -169,53 +240,28 @@
         const psR = await fetch('/api/trade/phase_stats');
         const psJ = await psR.json();
         if (psJ.ok) {
-          for (const [role, info] of Object.entries(psJ.roles)) {
-            const v = $(`ps-${role}`);
-            const s = $(`ps-${role}-sub`);
-            if (!v) continue;
-            // 优先用 last_run_at（unix timestamp），客户端 timeAgo 实时算 delta，
-            // 避免服务端缓存或长连接导致 last_run_ago 漂移到 1970
-            const at = info.last_run_at;
-            const atLooksValid = at && Number(at) > 1000000000;  // 2001-09-09 之后
-            if (atLooksValid) {
-              const ago = timeAgo(at);
-              const failBadge = info.fail_count > 0 ? ` ⚠️ fail×${info.fail_count}` : '';
-              v.textContent = `${ago}前`;
-              v.className = 'card-value ' + (info.status === 'ok' ? 'green' : (info.status === 'fail' ? 'red' : 'muted'));
-              let statusLabel;
-              if (info.status === 'ok') statusLabel = t('trade.phase.status_ok');
-              else if (info.status === 'fail') statusLabel = t('trade.phase.status_fail');
-              else statusLabel = t('trade.phase.status_never');
-              const dur = info.duration_ms != null ? ` · 跑了 ${info.duration_ms < 1000 ? info.duration_ms + 'ms' : (info.duration_ms/1000).toFixed(1) + 's'}` : '';
-              s.textContent = `${statusLabel}${failBadge}${dur}`;
-              if (info.error_msg && info.status !== 'ok') {
-                s.title = info.error_msg;
-              }
-            } else {
-              // 从未运行 或 数据异常（兜底显示 fmtDate）
-              v.textContent = t('trade.phase.status_never');
-              v.className = 'card-value muted';
-              if (at && !atLooksValid) {
-                s.textContent = `${info.schedule} (数据异常: ${at})`;
-              } else {
-                s.textContent = info.schedule;
-              }
-            }
-          }
-          // Alert
-          const alertV = $('ps-alert');
-          if (psJ.alert.active) {
-            alertV.textContent = t('trade.phase.alert_active');
-            alertV.className = 'card-value red';
-            $('ps-alert-sub').textContent = `since ${psJ.alert.since ? fmtDate(psJ.alert.since) : '?'}`;
+          renderScheduleList(psJ.roles);
+          renderSystemBanner(j, psJ);
+          const alertSummary = $('alertSummary');
+          if (psJ.alert && psJ.alert.active) {
+            alertSummary.textContent = `${t('trade.phase.alert_active')}：${t('trade.banner.alert_sub')}`;
+            alertSummary.classList.add('active');
           } else {
-            alertV.textContent = t('trade.phase.alert_inactive');
-            alertV.className = 'card-value green';
-            $('ps-alert-sub').textContent = t('trade.phase.alert_inactive');
+            alertSummary.textContent = '';
+            alertSummary.classList.remove('active');
           }
+          $('riskSummarySub').textContent = psJ.alert && psJ.alert.active
+            ? t('trade.banner.alert_sub')
+            : t('trade.risk.safe_sub');
+        } else {
+          renderScheduleList(null);
+          renderSystemBanner(j, null);
+          $('riskSummarySub').textContent = `调度状态读取失败：${psJ.error || '未知错误'}`;
         }
       } catch (e) {
-        // 静默失败（dashboard 仍可用）
+        renderScheduleList(null);
+        renderSystemBanner(j, null);
+        $('riskSummarySub').textContent = `调度状态读取失败：${e.message}`;
       }
     } catch (e) {
       showToast('加载失败: ' + e.message);

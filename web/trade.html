@@ -123,6 +123,76 @@ body { background: var(--bg-primary); color: var(--text-primary); font-family: v
 .adjustment-desc { flex: 1; color: var(--text-secondary); }
 
 .section-title { font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 700; margin: 18px 0 10px; }
+
+/* Dashboard hierarchy */
+.system-banner { display:flex; align-items:center; gap:14px; padding:16px 18px; margin-bottom:18px; border:1px solid var(--border-card); border-radius:var(--radius); background:linear-gradient(115deg, rgba(113,50,245,.16), rgba(18,19,30,.96) 55%); }
+.system-banner[data-state="ok"] { border-color:rgba(20,158,97,.42); background:linear-gradient(115deg, rgba(20,158,97,.13), rgba(18,19,30,.96) 55%); }
+.system-banner[data-state="fail"], .system-banner[data-state="paused"] { border-color:rgba(232,64,64,.48); background:linear-gradient(115deg, rgba(232,64,64,.13), rgba(18,19,30,.96) 55%); }
+.system-banner[data-state="warning"] { border-color:rgba(245,166,35,.46); background:linear-gradient(115deg, rgba(245,166,35,.13), rgba(18,19,30,.96) 55%); }
+.system-banner-dot { width:10px; height:10px; border-radius:50%; background:var(--purple); box-shadow:0 0 0 5px rgba(113,50,245,.14); flex:0 0 auto; }
+.system-banner[data-state="ok"] .system-banner-dot { background:var(--green); box-shadow:0 0 0 5px rgba(20,158,97,.14); }
+.system-banner[data-state="fail"] .system-banner-dot, .system-banner[data-state="paused"] .system-banner-dot { background:var(--red); box-shadow:0 0 0 5px rgba(232,64,64,.14); }
+.system-banner[data-state="warning"] .system-banner-dot { background:var(--yellow); box-shadow:0 0 0 5px rgba(245,166,35,.14); }
+.system-banner-copy { min-width:0; flex:1; }
+.system-banner-title { font-size:16px; font-weight:700; line-height:1.25; }
+.system-banner-sub { color:var(--text-secondary); font-size:12px; line-height:1.5; margin-top:4px; }
+.system-banner-meta { color:var(--text-muted); font-size:11px; white-space:nowrap; text-align:right; }
+.metric-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin-bottom:18px; }
+.metric-card { background:var(--bg-card); border:1px solid var(--border-card); border-radius:var(--radius); padding:14px 16px; min-width:0; }
+.metric-card .card-label { margin-bottom:7px; }
+.metric-card .card-value { font-size:21px; }
+.dashboard-grid { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(280px,.65fr); gap:14px; margin-bottom:18px; }
+.dashboard-panel { background:var(--bg-card); border:1px solid var(--border-card); border-radius:var(--radius); padding:16px 18px; min-width:0; }
+.dashboard-panel-header { display:flex; align-items:flex-start; justify-content:space-between; gap:14px; margin-bottom:14px; }
+.dashboard-panel-title { font-size:14px; font-weight:700; }
+.dashboard-panel-sub { color:var(--text-muted); font-size:11px; line-height:1.5; margin-top:4px; }
+.schedule-list { display:flex; flex-direction:column; gap:8px; }
+.schedule-item { display:grid; grid-template-columns:32px minmax(0,1fr) auto; align-items:center; gap:10px; padding:10px 12px; background:var(--bg-primary); border:1px solid rgba(255,255,255,.04); border-radius:8px; }
+.schedule-icon { width:28px; height:28px; border-radius:8px; background:var(--purple-subtle); display:flex; align-items:center; justify-content:center; font-size:14px; }
+.schedule-copy { min-width:0; }
+.schedule-name { font-size:12px; font-weight:700; }
+.schedule-meta { color:var(--text-muted); font-size:11px; margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.schedule-status { min-width:92px; text-align:right; font-size:11px; }
+.schedule-status strong { display:block; font-size:12px; }
+.schedule-status small { color:var(--text-muted); display:block; margin-top:3px; }
+.schedule-item.ok .schedule-status strong { color:var(--green); }
+.schedule-item.fail .schedule-status strong { color:var(--red); }
+.schedule-item.never .schedule-status strong { color:var(--text-muted); }
+.risk-list { display:flex; flex-direction:column; gap:0; }
+.risk-row { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:11px 0; border-bottom:1px solid rgba(255,255,255,.05); font-size:12px; }
+.risk-row:last-child { border-bottom:none; }
+.risk-label { color:var(--text-secondary); }
+.risk-value { font-family:var(--font-mono); font-weight:700; color:var(--text-primary); text-align:right; }
+.risk-value.red { color:var(--red); }
+.risk-footnote { color:var(--text-muted); font-size:11px; line-height:1.5; margin-top:10px; }
+.alert-summary { display:none; margin-top:12px; padding:9px 10px; border-radius:7px; color:var(--yellow); background:var(--yellow-subtle); font-size:11px; line-height:1.5; }
+.alert-summary.active { display:block; }
+.control-panel { display:flex; align-items:center; justify-content:space-between; gap:16px; }
+.control-copy { min-width:0; }
+.control-title { font-size:13px; font-weight:700; }
+.control-sub { color:var(--text-muted); font-size:11px; margin-top:4px; }
+.control-panel .actions-grid { justify-content:flex-end; }
+
+@media (max-width: 900px) {
+  .metric-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .dashboard-grid { grid-template-columns:1fr; }
+  .control-panel { align-items:flex-start; flex-direction:column; }
+  .control-panel .actions-grid { justify-content:flex-start; }
+}
+@media (max-width: 720px) {
+  .main { padding:20px 14px 56px; }
+  .topbar { padding:0 14px; }
+  .nav-links { display:none; }
+  .system-banner { align-items:flex-start; }
+  .system-banner-meta { white-space:normal; }
+  .metric-grid { gap:8px; }
+  .metric-card { padding:12px; }
+  .metric-card .card-value { font-size:18px; }
+  .schedule-item { grid-template-columns:28px minmax(0,1fr); }
+  .schedule-status { grid-column:2; text-align:left; min-width:0; }
+  .tabs { overflow-x:auto; }
+  .tab { white-space:nowrap; padding-left:12px; padding-right:12px; }
+}
 </style>
 <script defer src="/static/shared-ui.js"></script>
 </head>
@@ -168,38 +238,55 @@ body { background: var(--bg-primary); color: var(--text-primary); font-family: v
 
   <!-- Dashboard -->
   <div class="tab-panel active" id="panel-dashboard">
-    <div class="cards" id="statusCards">
-      <div class="card"><div class="card-label" data-i18n="trade.field.ai_paused">AI 状态</div><div class="card-value muted" id="aiStatusValue">—</div><div class="card-sub" id="aiStatusSub"></div></div>
-      <div class="card"><div class="card-label" data-i18n="trade.field.current_open">当前持仓数</div><div class="card-value" id="openCount">0</div><div class="card-sub" id="openSub"></div></div>
-      <div class="card"><div class="card-label">总敞口 (USD)</div><div class="card-value" id="totalExposure">$0</div><div class="card-sub" style="color:var(--text-muted);">所有 open 持仓 quantity_usd 之和</div></div>
-      <div class="card"><div class="card-label">浮盈亏 (实时)</div><div class="card-value" id="unrealizedPnl">$0.00</div><div class="card-sub" id="unrealizedPnlSub">—</div></div>
-    </div>
-    <div class="cards">
-      <div class="card"><div class="card-label">今日已实现 P&L</div><div class="card-value" id="todayPnl">$0.00</div><div class="card-sub" id="todayPnlSub"></div></div>
-      <div class="card"><div class="card-label" data-i18n="trade.field.max_position_usd">单笔上限</div><div class="card-value" id="maxPos">$0</div><div class="card-sub" id="maxPosSub"></div></div>
-      <div class="card"><div class="card-label" data-i18n="trade.field.max_ticker_usd">单 ticker 累计上限</div><div class="card-value" id="maxTicker">$0</div></div>
-      <div class="card"><div class="card-label" data-i18n="trade.field.max_daily_loss">日亏损熔断</div><div class="card-value red" id="maxDailyLoss">$0</div></div>
+    <div class="system-banner" id="systemBanner" data-state="loading">
+      <span class="system-banner-dot" aria-hidden="true"></span>
+      <div class="system-banner-copy">
+        <div class="system-banner-title" id="systemBannerTitle">系统状态读取中…</div>
+        <div class="system-banner-sub" id="systemBannerSub">正在连接交易调度器</div>
+      </div>
+      <div class="system-banner-meta" id="systemBannerUpdated">—</div>
     </div>
 
-    <div class="cards">
-      <div class="card"><div class="card-label">🏆 表现最好</div><div class="card-value green" id="topPerformer">—</div><div class="card-sub" id="topPerformerSub"></div></div>
-      <div class="card"><div class="card-label">💔 表现最差</div><div class="card-value red" id="worstPerformer">—</div><div class="card-sub" id="worstPerformerSub"></div></div>
-      <div class="card"><div class="card-label" data-i18n="trade.field.last_advisor">最近决策</div><div class="card-value muted" id="lastAdvisor" style="font-size:13px;">—</div><div class="card-sub" id="lastReview"></div></div>
-      <div class="card"><div class="card-label">最近反思</div><div class="card-value muted" id="lastReflect" style="font-size:13px;">—</div><div class="card-sub" id="lastReflectSub"></div></div>
+    <div class="metric-grid" id="coreMetrics">
+      <div class="metric-card"><div class="card-label" data-i18n="trade.field.current_open">当前持仓数</div><div class="card-value" id="openCount">0</div><div class="card-sub" id="openSub"></div></div>
+      <div class="metric-card"><div class="card-label">总敞口 (USD)</div><div class="card-value" id="totalExposure">$0</div><div class="card-sub">当前 open 持仓仓位之和</div></div>
+      <div class="metric-card"><div class="card-label">浮盈亏 (实时)</div><div class="card-value" id="unrealizedPnl">$0.00</div><div class="card-sub" id="unrealizedPnlSub">—</div></div>
+      <div class="metric-card"><div class="card-label">今日已实现 P&amp;L</div><div class="card-value" id="todayPnl">$0.00</div><div class="card-sub" id="todayPnlSub"></div></div>
     </div>
 
-    <h3 style="margin: 24px 0 12px; font-size: 14px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">📡 AI 角色监控</h3>
-    <div class="cards">
-      <div class="card"><div class="card-label" data-i18n="trade.phase.global_narrative">🌍 全局叙事</div><div class="card-value muted" id="ps-global_narrative">—</div><div class="card-sub" id="ps-global_narrative-sub">每 6h</div></div>
-      <div class="card"><div class="card-label" data-i18n="trade.phase.review">📊 持仓 Review</div><div class="card-value muted" id="ps-review">—</div><div class="card-sub" id="ps-review-sub">每 6h</div></div>
-      <div class="card"><div class="card-label" data-i18n="trade.phase.period_insights">📅 4 周期洞察</div><div class="card-value muted" id="ps-period_insights">—</div><div class="card-sub" id="ps-period_insights-sub">每天 04:00</div></div>
-      <div class="card"><div class="card-label" data-i18n="trade.phase.trade_daily">🤖 AI 自主交易</div><div class="card-value muted" id="ps-trade_daily">—</div><div class="card-sub" id="ps-trade_daily-sub">每天 04:01</div></div>
-      <div class="card"><div class="card-label" data-i18n="trade.phase.trade_reflector">🪞 AI 自我反思</div><div class="card-value muted" id="ps-trade_reflector">—</div><div class="card-sub" id="ps-trade_reflector-sub">每天 23:00</div></div>
-      <div class="card"><div class="card-label" data-i18n="trade.phase.alert">⚠️ 连续失败告警</div><div class="card-value" id="ps-alert" style="font-size:14px;">—</div><div class="card-sub" id="ps-alert-sub"></div></div>
+    <div class="dashboard-grid">
+      <section class="dashboard-panel">
+        <div class="dashboard-panel-header">
+          <div><div class="dashboard-panel-title" data-i18n="trade.schedule_title">⏱ AI 调度状态</div><div class="dashboard-panel-sub" data-i18n="trade.schedule_subtitle">按计划自动执行，失败会在这里直接显示</div></div>
+          <span class="badge" id="scheduleRefreshLabel">30s 刷新</span>
+        </div>
+        <div class="schedule-list" id="scheduleList"></div>
+        <div class="alert-summary" id="alertSummary"></div>
+      </section>
+
+      <section class="dashboard-panel" id="riskSummary">
+        <div class="dashboard-panel-header">
+          <div><div class="dashboard-panel-title" data-i18n="trade.risk_title">🛡 风险边界</div><div class="dashboard-panel-sub" data-i18n="trade.risk_subtitle">所有自动交易必须通过这些限制</div></div>
+        </div>
+        <div class="risk-list">
+          <div class="risk-row"><span class="risk-label" data-i18n="trade.field.max_position_usd">单笔上限</span><strong class="risk-value" id="maxPos">$0</strong></div>
+          <div class="risk-row"><span class="risk-label" data-i18n="trade.field.max_ticker_usd">单 ticker 累计上限</span><strong class="risk-value" id="maxTicker">$0</strong></div>
+          <div class="risk-row"><span class="risk-label" data-i18n="trade.field.max_daily_loss">日亏损熔断</span><strong class="risk-value red" id="maxDailyLoss">$0</strong></div>
+          <div class="risk-row"><span class="risk-label">最好/最差持仓</span><strong class="risk-value" id="topPerformer">—</strong></div>
+          <div class="risk-row"><span class="risk-label">最近决策 / Review</span><strong class="risk-value" id="lastAdvisor">—</strong></div>
+        </div>
+        <div class="risk-footnote" id="riskSummarySub">—</div>
+        <div class="risk-footnote" id="lastReview">—</div>
+        <div class="risk-footnote" id="lastReflect">最近反思：—</div>
+        <div class="risk-footnote" id="lastReflectSub"></div>
+        <div class="risk-footnote" id="topPerformerSub"></div>
+        <div class="risk-footnote" id="worstPerformer">表现最差：—</div>
+        <div class="risk-footnote" id="worstPerformerSub"></div>
+      </section>
     </div>
 
-    <div class="actions">
-      <div class="actions-title">⚡ 控制台</div>
+    <section class="actions control-panel" id="controlPanel">
+      <div class="control-copy"><div class="control-title">⚡ <span data-i18n="trade.control_title">控制台</span></div><div class="control-sub" data-i18n="trade.control_subtitle">暂停只阻止新动作，不会自动平仓现有持仓</div></div>
       <div class="actions-grid">
         <button class="btn danger" id="btnPause" data-i18n="trade.action.pause">紧急暂停</button>
         <button class="btn success" id="btnResume" data-i18n="trade.action.resume">恢复运行</button>
@@ -207,7 +294,7 @@ body { background: var(--bg-primary); color: var(--text-primary); font-family: v
         <button class="btn" id="btnRunReview" data-i18n="trade.action.run_review">手动跑持仓 review</button>
         <button class="btn" id="btnRunReflect" data-i18n="trade.action.run_reflect">手动跑自我反思</button>
       </div>
-    </div>
+    </section>
   </div>
 
   <!-- Decisions -->
