@@ -95,7 +95,7 @@
         aiSub.textContent = '5 角色闭环运行中';
       }
 
-      // Open count (v1.2.1: max_positions = null 表示无限制)
+      // Open count + 持仓聚合 (position_stats)
       const maxPos = j.limits.max_positions;
       if (maxPos == null) {
         $('openCount').textContent = `${j.risk.current_open_positions} / ∞`;
@@ -105,7 +105,34 @@
         $('openSub').textContent = `同时持仓上限 ${maxPos}`;
       }
 
-      // Today P&L
+      const ps = j.position_stats || {};
+      $('totalExposure').textContent = fmtMoney(ps.total_exposure_usd || 0);
+      const uPnl = ps.unrealized_pnl || 0;
+      const uPnlEl = $('unrealizedPnl');
+      uPnlEl.textContent = fmtMoney(uPnl);
+      uPnlEl.className = 'card-value ' + (uPnl > 0 ? 'green' : (uPnl < 0 ? 'red' : 'muted'));
+      const uPct = ps.unrealized_pnl_pct_weighted || 0;
+      $('unrealizedPnlSub').textContent = uPct
+        ? `${uPct > 0 ? '+' : ''}${uPct.toFixed(2)}% 加权`
+        : (ps.open_count ? '等待行情…' : '无持仓');
+
+      // 表现最好 / 最差
+      if (ps.top_performer) {
+        $('topPerformer').textContent = ps.top_performer.ticker;
+        $('topPerformerSub').textContent = fmtMoney(ps.top_performer.pnl);
+      } else {
+        $('topPerformer').textContent = '—';
+        $('topPerformerSub').textContent = '无持仓';
+      }
+      if (ps.worst_performer) {
+        $('worstPerformer').textContent = ps.worst_performer.ticker;
+        $('worstPerformerSub').textContent = fmtMoney(ps.worst_performer.pnl);
+      } else {
+        $('worstPerformer').textContent = '—';
+        $('worstPerformerSub').textContent = '无持仓';
+      }
+
+      // Today P&L (已实现)
       const pnl = j.risk.today_realized_pnl || 0;
       const pnlEl = $('todayPnl');
       pnlEl.textContent = fmtMoney(pnl);
@@ -116,8 +143,6 @@
       $('maxPos').textContent = fmtMoney(j.limits.max_position_usd);
       $('maxPosSub').textContent = '单笔最大 USD';
       $('maxTicker').textContent = fmtMoney(j.limits.max_ticker_usd);
-      $('maxPositions').textContent = maxPos == null ? '∞' : maxPos;
-      $('maxPositionsSub').textContent = maxPos == null ? t('trade.field.unlimited') : '';
       $('maxDailyLoss').textContent = fmtMoney(j.limits.max_daily_loss);
 
       // Last timestamps
@@ -130,6 +155,67 @@
         $('lastReview').textContent = `Review: ${j.last_review.date} (${timeAgo(j.last_review.ts)}前)`;
       } else {
         $('lastReview').textContent = 'Review: ' + t('trade.status.empty');
+      }
+      if (j.last_reflect && j.last_reflect.ts) {
+        $('lastReflect').textContent = `${j.last_reflect.date} (${timeAgo(j.last_reflect.ts)}前)`;
+        $('lastReflectSub').textContent = `总调整: ${ps.open_count || 0} 持仓待 review`;
+      } else {
+        $('lastReflect').textContent = t('trade.status.empty');
+        $('lastReflectSub').textContent = '';
+      }
+
+      // 加载 phase_stats（监控每个 AI role 的运行状态）
+      try {
+        const psR = await fetch('/api/trade/phase_stats');
+        const psJ = await psR.json();
+        if (psJ.ok) {
+          for (const [role, info] of Object.entries(psJ.roles)) {
+            const v = $(`ps-${role}`);
+            const s = $(`ps-${role}-sub`);
+            if (!v) continue;
+            // 优先用 last_run_at（unix timestamp），客户端 timeAgo 实时算 delta，
+            // 避免服务端缓存或长连接导致 last_run_ago 漂移到 1970
+            const at = info.last_run_at;
+            const atLooksValid = at && Number(at) > 1000000000;  // 2001-09-09 之后
+            if (atLooksValid) {
+              const ago = timeAgo(at);
+              const failBadge = info.fail_count > 0 ? ` ⚠️ fail×${info.fail_count}` : '';
+              v.textContent = `${ago}前`;
+              v.className = 'card-value ' + (info.status === 'ok' ? 'green' : (info.status === 'fail' ? 'red' : 'muted'));
+              let statusLabel;
+              if (info.status === 'ok') statusLabel = t('trade.phase.status_ok');
+              else if (info.status === 'fail') statusLabel = t('trade.phase.status_fail');
+              else statusLabel = t('trade.phase.status_never');
+              const dur = info.duration_ms != null ? ` · 跑了 ${info.duration_ms < 1000 ? info.duration_ms + 'ms' : (info.duration_ms/1000).toFixed(1) + 's'}` : '';
+              s.textContent = `${statusLabel}${failBadge}${dur}`;
+              if (info.error_msg && info.status !== 'ok') {
+                s.title = info.error_msg;
+              }
+            } else {
+              // 从未运行 或 数据异常（兜底显示 fmtDate）
+              v.textContent = t('trade.phase.status_never');
+              v.className = 'card-value muted';
+              if (at && !atLooksValid) {
+                s.textContent = `${info.schedule} (数据异常: ${at})`;
+              } else {
+                s.textContent = info.schedule;
+              }
+            }
+          }
+          // Alert
+          const alertV = $('ps-alert');
+          if (psJ.alert.active) {
+            alertV.textContent = t('trade.phase.alert_active');
+            alertV.className = 'card-value red';
+            $('ps-alert-sub').textContent = `since ${psJ.alert.since ? fmtDate(psJ.alert.since) : '?'}`;
+          } else {
+            alertV.textContent = t('trade.phase.alert_inactive');
+            alertV.className = 'card-value green';
+            $('ps-alert-sub').textContent = t('trade.phase.alert_inactive');
+          }
+        }
+      } catch (e) {
+        // 静默失败（dashboard 仍可用）
       }
     } catch (e) {
       showToast('加载失败: ' + e.message);
@@ -152,43 +238,125 @@
         return;
       }
       list.innerHTML = j.decisions.map(renderDecisionRow).join('');
+      // 绑定新闻 ID 点击 → 弹模态框
+      list.querySelectorAll('[data-news-id]').forEach(el => {
+        el.addEventListener('click', () => openNewsModal(el.dataset.newsId));
+      });
     } catch (e) {
       loading.style.display = 'none';
       list.innerHTML = renderEmpty('✗', '加载失败: ' + e.message);
     }
   }
 
+  // ── 新闻详情模态框 ──
+  async function openNewsModal(newsId) {
+    const modal = $('newsModal');
+    const body = $('newsModalBody');
+    modal.style.display = 'flex';
+    body.textContent = '加载中…';
+    try {
+      const r = await fetch(`/api/news_detail?id=${encodeURIComponent(newsId)}`);
+      const j = await r.json();
+      if (j.error) {
+        body.textContent = '加载失败: ' + j.error;
+        return;
+      }
+      body.innerHTML = `
+        <h4 style="font-size:16px; margin-bottom:12px; color:var(--text-primary);">${escapeHtml(j.title || '—')}</h4>
+        <div class="row-meta" style="margin-bottom:12px;">
+          <span>🌐 <strong>${escapeHtml(j.lang || '—')}</strong></span>
+          <span>📅 ${escapeHtml(j.market || '—')}</span>
+          <span>🔥 urgency ${j.urgency || 0}</span>
+          ${j.provider ? `<span>📰 ${escapeHtml(j.provider)}</span>` : ''}
+        </div>
+        ${j.short_desc ? `<div class="row-reasoning" style="margin-bottom:12px;"><strong>摘要：</strong>${escapeHtml(j.short_desc)}</div>` : ''}
+        ${j.story_body ? `<div class="row-reasoning" style="margin-bottom:12px;"><strong>正文：</strong>${escapeHtml(j.story_body).substring(0, 2000)}${j.story_body.length > 2000 ? '...' : ''}</div>` : ''}
+        ${j.symbols && j.symbols.length ? `<div class="row-meta"><span>🏷️ 关联 ticker: ${j.symbols.map(escapeHtml).join(', ')}</span></div>` : ''}
+        ${j.link ? `<div class="row-meta"><a href="${escapeHtml(j.link)}" target="_blank" style="color:var(--purple);">🔗 原始链接</a></div>` : ''}
+      `;
+    } catch (e) {
+      body.textContent = '加载失败: ' + e.message;
+    }
+  }
+
+  function closeNewsModal() {
+    $('newsModal').style.display = 'none';
+  }
+
+  // 绑定关闭按钮（页面加载时执行一次）
+  $('newsModalClose').addEventListener('click', closeNewsModal);
+  $('newsModal').addEventListener('click', (e) => {
+    if (e.target.id === 'newsModal') closeNewsModal();  // 点击背景关闭
+  });
+
   function renderDecisionRow(d) {
     const conf = (d.confidence * 100).toFixed(0);
-    const dirBadge = d.direction === 'long'
-      ? `<span class="badge long" data-i18n="trade.field.long">LONG</span>`
-      : `<span class="badge short" data-i18n="trade.field.short">SHORT</span>`;
-    const typeBadge = `<span class="badge ${d.decision_type}">${d.decision_type === 'recommendation' ? '推荐' : '持仓建议'}</span>`;
-    const statusBadge = `<span class="badge ${d.status}">${escapeHtml(d.status)}</span>`;
-    const actionLabel = d.action === 'open' ? '开仓' : (d.action === 'close' ? '平仓' : (d.action === 'hold' ? '持有' : d.action));
+    // 方向（长/短）— 用 i18n，badge 内中文/英文自动切
+    const dirLabel = d.direction === 'long' ? t('trade.field.long') : t('trade.field.short');
+    const dirBadge = `<span class="badge ${d.direction === 'long' ? 'long' : 'short'}">${dirLabel}</span>`;
+    // 类型（推荐/持仓建议）
+    const typeLabel = d.decision_type === 'recommendation' ? t('trade.field.tag_open') : t('trade.field.tag_holding');
+    const typeBadge = `<span class="badge ${d.decision_type}">${typeLabel}</span>`;
+    // 状态（pending/executed/skipped/failed/cancelled）— 已存在的 i18n 键
+    const statusLabel = ({
+      pending:    t('trade.field.pending'),
+      executed:   t('trade.field.executed'),
+      skipped:    t('trade.field.skipped'),
+      failed:     t('trade.field.failed'),
+      cancelled:  t('trade.field.cancelled'),
+    })[d.status] || d.status;
+    const statusBadge = `<span class="badge ${d.status}">${escapeHtml(statusLabel)}</span>`;
+    const actionLabel = d.action === 'open' ? '开仓' : (d.action === 'close' ? '平仓' : (d.action === 'hold' ? '持有' : (d.action === 'trim' ? '减仓' : d.action)));
     let execErr = '';
     if (d.execution_error) {
       execErr = `<div class="row-reasoning" style="border-left:2px solid var(--red);color:var(--red);">⚠️ ${escapeHtml(d.execution_error)}</div>`;
     }
+    // 引用链（v1.2.1 修复后才有真实数据）
+    const refDecs = (d.references_decision_ids || []).filter(x => x != null);
+    const refSums = (d.references_summary_ids || []).filter(x => x != null);
+    let refsHtml = '';
+    if (refDecs.length || refSums.length || d.references_strategy_id) {
+      const parts = [];
+      if (refDecs.length) parts.push(`<span>↗ 引用决策 ${refDecs.length} 条</span>`);
+      if (refSums.length) parts.push(`<span>📜 引用历史 summary ${refSums.length} 条</span>`);
+      if (d.references_strategy_id) parts.push(`<span style="color:var(--purple);">🧠 引用策略 #${d.references_strategy_id}</span>`);
+      refsHtml = `<div class="row-meta" style="opacity:0.85;">${parts.join(' · ')}</div>`;
+    }
+    // horizon 值（daily/3day/weekly/monthly → 中文/英文）
+    const horizonMap = {
+      'daily': t('trade.field.horizon_daily'),
+      '3day':  t('trade.field.horizon_3day'),
+      'weekly': t('trade.field.horizon_weekly'),
+      'monthly': t('trade.field.horizon_monthly'),
+    };
+    const horizonLabel = d.horizon ? (horizonMap[d.horizon] || d.horizon) : '';
     return `
       <div class="row">
         <div class="row-header">
           ${typeBadge}
           <span class="row-title">${escapeHtml(d.ticker)}</span>
+          ${d.tv_ticker && d.tv_ticker !== d.ticker ? `<span style="color:var(--text-muted);font-size:11px;">(${escapeHtml(d.tv_ticker)})</span>` : ''}
           ${dirBadge}
           <span class="badge" style="background:var(--bg-primary);color:var(--text-secondary);">${actionLabel}</span>
-          <span class="badge" style="background:var(--bg-primary);color:var(--text-secondary);">conf ${conf}%</span>
+          <span class="badge" style="background:var(--bg-primary);color:var(--text-secondary);">${t('trade.field.conf_label')} ${conf}%</span>
           ${statusBadge}
-          ${d.horizon ? `<span class="badge" style="background:var(--bg-primary);color:var(--text-muted);">${d.horizon}</span>` : ''}
+          ${horizonLabel ? `<span class="badge" style="background:var(--bg-primary);color:var(--text-muted);">${escapeHtml(horizonLabel)}</span>` : ''}
         </div>
         <div class="row-meta">
           <span>📅 <strong>${escapeHtml(d.decision_date)}</strong></span>
           <span>🕒 <strong>${fmtDate(d.created_at)}</strong> (${timeAgo(d.created_at)}前)</span>
           ${d.executed_position_id ? `<span>📌 position #${d.executed_position_id}</span>` : ''}
+          ${d.universe_size != null ? `<span>🌐 候选 ${d.universe_size} 个</span>` : ''}
+          ${d.candidate_tickers && d.candidate_tickers.length ? `<span style="color:var(--text-muted);">候选: ${d.candidate_tickers.slice(0, 5).map(escapeHtml).join(', ')}${d.candidate_tickers.length > 5 ? ' ...' : ''}</span>` : ''}
         </div>
         <div class="row-reasoning">${escapeHtml(d.reasoning || '—')}</div>
         ${d.supporting_themes && d.supporting_themes.length ? `<div class="row-meta"><span>主题: ${d.supporting_themes.map(escapeHtml).join(' · ')}</span></div>` : ''}
+        ${d.supporting_news_ids && d.supporting_news_ids.length ? `<div class="row-meta">
+          <span style="color:var(--blue);">📰 引用新闻:</span>
+          ${d.supporting_news_ids.map(nid => `<span class="badge" style="background:var(--blue-subtle);color:var(--blue);cursor:pointer;margin-right:4px;" data-news-id="${escapeHtml(nid)}">#${escapeHtml(nid)}</span>`).join('')}
+        </div>` : ''}
         ${d.risks && d.risks.length ? `<div class="row-meta"><span style="color:var(--red);">风险: ${d.risks.map(escapeHtml).join(' · ')}</span></div>` : ''}
+        ${refsHtml}
         ${execErr}
       </div>
     `;
@@ -221,9 +389,8 @@
   }
 
   function renderPositionRow(p) {
-    const dirBadge = p.direction === 'long'
-      ? `<span class="badge long">LONG</span>`
-      : `<span class="badge short">SHORT</span>`;
+    const dirLabel = p.direction === 'long' ? t('trade.field.long') : t('trade.field.short');
+    const dirBadge = `<span class="badge ${p.direction === 'long' ? 'long' : 'short'}">${dirLabel}</span>`;
     const statusBadge = p.current_status === 'open'
       ? `<span class="badge open">持仓中</span>`
       : `<span class="badge closed">已平仓</span>`;
@@ -232,7 +399,24 @@
       const pnl = p.realized_pnl || 0;
       const pnlPct = p.realized_pnl_pct || 0;
       const cls = pnl > 0 ? 'pnl-up' : (pnl < 0 ? 'pnl-down' : '');
-      pnlBlock = `<span class="${cls}">P&L: ${fmtMoney(pnl)} (${pnlPct > 0 ? '+' : ''}${pnlPct.toFixed(1)}%)</span>`;
+      pnlBlock = `<span class="${cls}">已实现 P&L: ${fmtMoney(pnl)} (${pnlPct > 0 ? '+' : ''}${pnlPct.toFixed(1)}%)</span>`;
+    } else {
+      // open 持仓：显示当前价 + 浮盈亏
+      const cur = p.current_price;
+      const uPnl = p.unrealized_pnl;
+      const uPnlPct = p.unrealized_pnl_pct;
+      if (cur != null && cur > 0) {
+        const pnlCls = uPnl > 0 ? 'pnl-up' : (uPnl < 0 ? 'pnl-down' : '');
+        pnlBlock = `
+          <span>📈 当前: <strong>$${cur.toFixed(2)}</strong></span>
+          <span class="${pnlCls}">浮盈亏: ${fmtMoney(uPnl)} (${uPnlPct > 0 ? '+' : ''}${uPnlPct.toFixed(1)}%)</span>
+        `;
+      } else {
+        pnlBlock = `<span style="color:var(--text-muted);">📈 当前: — (price_client 无数据)</span>`;
+      }
+      if (p.days_held != null) {
+        pnlBlock += `<span style="color:var(--text-muted);">持有 ${p.days_held}d</span>`;
+      }
     }
     const closeBtn = p.current_status === 'open'
       ? `<button class="btn danger" data-close-position="${p.id}" style="margin-top:6px;">手动平仓</button>`
@@ -241,6 +425,7 @@
       <div class="row">
         <div class="row-header">
           <span class="row-title">${escapeHtml(p.ticker)}</span>
+          ${p.tv_ticker && p.tv_ticker !== p.ticker ? `<span style="color:var(--text-muted);font-size:11px;">(${escapeHtml(p.tv_ticker)})</span>` : ''}
           ${dirBadge}
           ${statusBadge}
           <span class="badge" style="background:var(--bg-primary);color:var(--text-muted);">$${(p.quantity_usd || 0).toFixed(0)}</span>
@@ -298,18 +483,25 @@
   }
 
   function renderHistoryRow(h) {
-    const dirBadge = h.direction === 'long'
-      ? `<span class="badge long">LONG</span>`
-      : `<span class="badge short">SHORT</span>`;
+    const dirLabel = h.direction === 'long' ? t('trade.field.long') : t('trade.field.short');
+    const dirBadge = `<span class="badge ${h.direction === 'long' ? 'long' : 'short'}">${dirLabel}</span>`;
     const pnl = h.realized_pnl || 0;
     const pnlPct = h.realized_pnl_pct || 0;
     const pnlCls = pnl > 0 ? 'pnl-up' : (pnl < 0 ? 'pnl-down' : '');
+
+    // 总结时间：判断 AI 是否已经 summarizer 过
+    const summaryTs = h.summary_generated_at;
+    const summaryBadge = summaryTs
+      ? `<span style="color:var(--text-muted);font-size:11px;" title="${fmtDate(summaryTs)}">✓ 已总结 (${timeAgo(summaryTs)}前)</span>`
+      : `<span style="color:var(--yellow);font-size:11px;">⚠ 待总结</span>`;
+
     return `
       <div class="row">
         <div class="row-header">
           <span class="row-title">${escapeHtml(h.ticker)}</span>
           ${dirBadge}
           <span class="badge" style="background:var(--bg-primary);color:var(--text-secondary);">${h.held_days}d 持仓</span>
+          ${summaryBadge}
           <span class="${pnlCls}" style="font-family:var(--font-mono);font-weight:700;margin-left:auto;">${fmtMoney(pnl)} (${pnlPct > 0 ? '+' : ''}${pnlPct.toFixed(1)}%)</span>
         </div>
         <div class="row-meta">
@@ -319,8 +511,10 @@
           <span>qty <strong>$${(h.quantity_usd || 0).toFixed(0)}</strong></span>
         </div>
         ${h.summary ? `<div class="row-reasoning"><strong>总结：</strong>${escapeHtml(h.summary)}</div>` : ''}
+        ${h.key_turning_point ? `<div class="row-reasoning" style="border-left:2px solid var(--yellow);"><strong>⚡ 转折点：</strong>${escapeHtml(h.key_turning_point)}</div>` : ''}
         ${h.what_worked && h.what_worked.length ? `<div class="row-reasoning" style="border-left:2px solid var(--green);"><strong>✓ 哪些做对了：</strong>${h.what_worked.map(escapeHtml).join(' · ')}</div>` : ''}
         ${h.what_didnt && h.what_didnt.length ? `<div class="row-reasoning" style="border-left:2px solid var(--red);"><strong>✗ 哪些没做好：</strong>${h.what_didnt.map(escapeHtml).join(' · ')}</div>` : ''}
+        ${(h.related_news_ids && h.related_news_ids.length) ? `<div class="row-meta"><span style="color:var(--blue);">📰 关联新闻: ${h.related_news_ids.map(escapeHtml).join(', ')}</span></div>` : ''}
         ${h.tags && h.tags.length ? `<div class="row-meta"><span>标签: ${h.tags.map(escapeHtml).join(' · ')}</span>${h.logic_accuracy ? `<span style="color:var(--purple);">逻辑准确度 ${(h.logic_accuracy*100).toFixed(0)}%</span>` : ''}</div>` : ''}
       </div>
     `;
@@ -338,18 +532,47 @@
       loading.style.display = 'none';
       if (!j.ok || !j.reflections || j.reflections.length === 0) {
         list.innerHTML = renderEmpty('🪞', t('trade.empty.no_reflection'));
-        return;
+      } else {
+        list.innerHTML = j.reflections.map(renderReflectionRow).join('');
       }
-      list.innerHTML = j.reflections.map(renderReflectionRow).join('');
     } catch (e) {
       loading.style.display = 'none';
       list.innerHTML = renderEmpty('✗', '加载失败: ' + e.message);
+    }
+
+    // 按 ticker 表现
+    try {
+      const tR = await fetch('/api/trade/by_ticker');
+      const tJ = await tR.json();
+      const tEl = $('byTickerTable');
+      if (tJ.ok && tJ.items && tJ.items.length > 0) {
+        tEl.outerHTML = renderByTickerTable(tJ.items);
+      } else {
+        tEl.outerHTML = renderEmpty('📊', '暂无成交');
+      }
+    } catch (e) {
+      $('byTickerTable').textContent = '加载失败: ' + e.message;
+    }
+
+    // 按 horizon 表现
+    try {
+      const hR = await fetch('/api/trade/by_horizon');
+      const hJ = await hR.json();
+      const hEl = $('byHorizonTable');
+      if (hJ.ok && hJ.items && hJ.items.length > 0) {
+        hEl.outerHTML = renderByHorizonTable(hJ.items);
+      } else {
+        hEl.outerHTML = renderEmpty('📊', '暂无成交');
+      }
+    } catch (e) {
+      $('byHorizonTable').textContent = '加载失败: ' + e.message;
     }
   }
 
   function renderReflectionRow(s) {
     const wr = (s.win_rate * 100).toFixed(0);
     const avg = s.avg_pnl || 0;
+    const avgPct = s.avg_pnl_pct || 0;
     const avgCls = avg > 0 ? 'pnl-up' : (avg < 0 ? 'pnl-down' : '');
     const adj = s.adjustments || [];
     const adjHtml = adj.length
@@ -361,23 +584,97 @@
             <span class="adjustment-desc">${escapeHtml(a.description || '')}</span>
           </div>`).join('')}</div>`
       : '<div class="row-reasoning">（无调整）</div>';
+
+    // confidence_in_patterns: {tag: score}
+    const patterns = s.confidence_in_patterns || {};
+    const patternEntries = Object.entries(patterns).sort((a, b) => b[1] - a[1]);
+    const patternHtml = patternEntries.length
+      ? `<div class="row-meta" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;">
+          ${patternEntries.map(([tag, score]) => {
+            const pct = (score * 100).toFixed(0);
+            const cls = score >= 0.7 ? 'green' : (score <= 0.3 ? 'red' : '');
+            return `<span class="badge ${cls ? `badge-${cls}` : ''}" style="background:var(--bg-primary);color:var(--${cls || 'text-secondary'});font-family:var(--font-mono);">${escapeHtml(tag)} ${pct}%</span>`;
+          }).join('')}
+        </div>`
+      : '';
+
+    // applied_count：反思被使用的次数（v1.2.1 修复后才有真实数据）
+    const applied = s.applied_count != null ? s.applied_count : 0;
+    const appliedBadge = applied > 0
+      ? `<span class="badge" style="background:var(--purple-subtle);color:var(--purple);" title="本次反思被 Advisor 引用的次数">已用 ${applied} 次</span>`
+      : '';
+
     return `
       <div class="row">
         <div class="row-header">
           <span class="row-title">📅 ${escapeHtml(s.adjustment_date)}</span>
           <span class="badge" style="background:var(--bg-primary);color:var(--text-secondary);">${s.total_trades} 笔</span>
           <span class="badge" style="background:var(--green-subtle);color:var(--green);">胜率 ${wr}%</span>
-          <span class="${avgCls}" style="font-family:var(--font-mono);font-weight:700;margin-left:auto;">均 P&L: ${fmtMoney(avg)}</span>
+          ${appliedBadge}
+          <span class="${avgCls}" style="font-family:var(--font-mono);font-weight:700;margin-left:auto;">均 P&L: ${fmtMoney(avg)} (${avgPct > 0 ? '+' : ''}${avgPct.toFixed(1)}%)</span>
         </div>
         <div class="row-meta">
-          <span>最佳标签: <strong>${escapeHtml(s.best_tag || '—')}</strong></span>
+          <span>最佳标签: <strong style="color:var(--green);">${escapeHtml(s.best_tag || '—')}</strong></span>
           <span>最差标签: <strong style="color:var(--red);">${escapeHtml(s.worst_tag || '—')}</strong></span>
         </div>
         <div class="section-title">调整建议</div>
         ${adjHtml}
+        ${patternEntries.length ? `<div class="section-title" style="margin-top:10px;">📊 模式 confidence</div>${patternHtml}` : ''}
         ${s.reasoning ? `<div class="row-reasoning" style="margin-top:10px;"><strong>反思：</strong>${escapeHtml(s.reasoning)}</div>` : ''}
       </div>
     `;
+  }
+
+  // ── 按 ticker 表现 ──
+  function renderByTickerTable(items) {
+    let html = '<div class="list">';
+    for (const it of items) {
+      const pnlCls = it.total_pnl > 0 ? 'pnl-up' : (it.total_pnl < 0 ? 'pnl-down' : '');
+      const wr = it.total > 0 ? Math.round(it.wins / it.total * 100) : 0;
+      html += `
+        <div class="row">
+          <div class="row-header">
+            <span class="row-title">${escapeHtml(it.ticker)}</span>
+            <span class="badge ${it.direction === 'long' ? 'long' : 'short'}">${escapeHtml(it.direction.toUpperCase())}</span>
+            <span class="badge" style="background:var(--bg-primary);color:var(--text-secondary);">${it.total} 笔</span>
+            <span class="badge" style="background:var(--green-subtle);color:var(--green);">胜率 ${wr}%</span>
+            <span class="${pnlCls}" style="font-family:var(--font-mono);font-weight:700;margin-left:auto;">${fmtMoney(it.total_pnl)}</span>
+          </div>
+          <div class="row-meta">
+            <span>均 P&L: <strong>${fmtMoney(it.avg_pnl)}</strong></span>
+            <span>均 %: <strong>${it.avg_pnl_pct > 0 ? '+' : ''}${Number(it.avg_pnl_pct).toFixed(1)}%</strong></span>
+            <span>均持仓: <strong>${Number(it.avg_held_days).toFixed(1)}d</strong></span>
+          </div>
+        </div>`;
+    }
+    html += '</div>';
+    return html;
+  }
+
+  // ── 按 horizon 表现 ──
+  function renderByHorizonTable(items) {
+    let html = '<div class="list">';
+    for (const it of items) {
+      const pnlCls = it.total_pnl > 0 ? 'pnl-up' : (it.total_pnl < 0 ? 'pnl-down' : '');
+      const wr = it.total > 0 ? Math.round(it.wins / it.total * 100) : 0;
+      html += `
+        <div class="row">
+          <div class="row-header">
+            <span class="row-title">${escapeHtml(it.horizon)}</span>
+            <span class="badge" style="background:var(--bg-primary);color:var(--text-secondary);">${it.total} 笔</span>
+            <span class="badge" style="background:var(--green-subtle);color:var(--green);">胜率 ${wr}%</span>
+            <span class="${pnlCls}" style="font-family:var(--font-mono);font-weight:700;margin-left:auto;">${fmtMoney(it.total_pnl)}</span>
+          </div>
+          <div class="row-meta">
+            <span>均 P&L: <strong>${fmtMoney(it.avg_pnl)}</strong></span>
+            <span>均 %: <strong>${it.avg_pnl_pct > 0 ? '+' : ''}${Number(it.avg_pnl_pct).toFixed(1)}%</strong></span>
+            <span>均持仓: <strong>${Number(it.avg_held_days).toFixed(1)}d</strong></span>
+            <span>盈利: <strong style="color:var(--green);">${it.wins}</strong> 亏损: <strong style="color:var(--red);">${it.losses}</strong></span>
+          </div>
+        </div>`;
+    }
+    html += '</div>';
+    return html;
   }
 
   // ── 工具函数 ──

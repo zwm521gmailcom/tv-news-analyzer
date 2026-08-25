@@ -9,6 +9,63 @@ from pipeline.orchestrator import Orchestrator
 from display.console import ConsoleDisplay
 
 
+def _record_run(key: str, status: str, error: str = "", duration_ms: Optional[int] = None) -> None:
+    """Persist last-run status to system_state for monitoring.
+
+    Writes last_run_{key}_at / _status / _fail_count / _duration_ms (optional).
+    On 3 consecutive failures, sets last_run_alert='1'.
+    """
+    from core.risk_guard import _db_path
+    import sqlite3
+
+    try:
+        with sqlite3.connect(_db_path(), timeout=5) as conn:
+            now_ts = int(time.time())
+            conn.execute(
+                "INSERT OR REPLACE INTO system_state (key, value, updated_at) VALUES (?, ?, ?)",
+                (f"last_run_{key}_at", str(now_ts), now_ts),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO system_state (key, value, updated_at) VALUES (?, ?, ?)",
+                (f"last_run_{key}_status", status, now_ts),
+            )
+            if duration_ms is not None:
+                conn.execute(
+                    "INSERT OR REPLACE INTO system_state (key, value, updated_at) VALUES (?, ?, ?)",
+                    (f"last_run_{key}_duration_ms", str(int(duration_ms)), now_ts),
+                )
+            if status != "ok":
+                # bump fail count
+                row = conn.execute(
+                    "SELECT value FROM system_state WHERE key=?",
+                    (f"last_run_{key}_fail_count",),
+                ).fetchone()
+                count = int(row[0]) + 1 if row else 1
+                conn.execute(
+                    "INSERT OR REPLACE INTO system_state (key, value, updated_at) VALUES (?, ?, ?)",
+                    (f"last_run_{key}_fail_count", str(count), now_ts),
+                )
+                if count >= 3:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO system_state (key, value, updated_at) VALUES (?, ?, ?)",
+                        ("last_run_alert", "1", now_ts),
+                    )
+                if error:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO system_state (key, value, updated_at) VALUES (?, ?, ?)",
+                        (f"last_run_{key}_error_msg", error[:500], now_ts),
+                    )
+            else:
+                # reset fail count on success
+                conn.execute(
+                    "INSERT OR REPLACE INTO system_state (key, value, updated_at) VALUES (?, ?, ?)",
+                    (f"last_run_{key}_fail_count", "0", now_ts),
+                )
+            conn.commit()
+    except Exception as ex:
+        print(f"[Scheduler] _record_run({key}) failed: {ex}")
+
+
 class Scheduler:
     """新闻轮询调度器"""
 
@@ -82,6 +139,7 @@ class Scheduler:
         last_period_run_date = None  # 上次跑周期洞察的日期（YYYY-MM-DD）
         last_trade_advisor_date = None  # 上次跑 AI 自主交易 Advisor 的日期
         last_reflector_date = None  # 上次跑 AI 自我反思的日期
+        last_premium_snapshot_date = None  # 上次跑资产溢价 snapshot 的日期
 
         from config import settings as _settings
         reflector_hour = int(getattr(_settings, "TRADE_REFLECTOR_HOUR", 23))
@@ -95,25 +153,33 @@ class Scheduler:
             # 每 6 小时跑全局叙事 + AI 持仓 Review
             if now - last_global_run >= 6 * 3600:
                 print(f"[Scheduler] 触发全局叙事生成...")
+                _gn_t0 = time.monotonic()
                 try:
                     from pipeline.global_narrative import run_global_narrative
                     await run_global_narrative(lookback_hours=24)
                     last_global_run = now
                     print(f"[Scheduler] 全局叙事生成完成")
+                    _record_run("global_narrative", "ok", duration_ms=int((time.monotonic() - _gn_t0) * 1000))
                 except Exception as e:
                     print(f"[Scheduler] 全局叙事生成失败: {e}")
+                    _record_run("global_narrative", "fail", str(e), duration_ms=int((time.monotonic() - _gn_t0) * 1000))
 
                 # v1.2: AI 持仓 Review + Closer (每 6h 跟 global_narrative 同步)
+                _rv_t0 = time.monotonic()
                 try:
                     from pipeline.trade_orchestrator import run_review_cycle
                     review_result = await run_review_cycle()
                     print(f"[Scheduler] AI 持仓 Review: {review_result}")
+                    _record_run("review", "ok", duration_ms=int((time.monotonic() - _rv_t0) * 1000))
                 except Exception as e:
                     print(f"[Scheduler] AI 持仓 Review 失败: {e}")
+                    _record_run("review", "fail", str(e), duration_ms=int((time.monotonic() - _rv_t0) * 1000))
 
             # 每天 04:00 跑 4 个周期洞察 + 紧接着 04:01 跑 AI Advisor + Executor
             if current_hour == 4 and last_period_run_date != today_str:
                 print(f"[Scheduler] 触发多周期洞察（04:00 例行）...")
+                # v1.2.3+: 资产溢价 snapshot 已在 03:30 跑过（last_premium_snapshot_date 已更新）
+                _pi_t0 = time.monotonic()
                 try:
                     from pipeline.period_insights import get_all_periods
                     result = await get_all_periods()
@@ -121,30 +187,58 @@ class Scheduler:
                         status = "OK" if r.get("ok") else f"FAIL: {r.get('error')}"
                         print(f"[Scheduler] 周期 {period}: {status}")
                     last_period_run_date = today_str
+                    _record_run("period_insights", "ok", duration_ms=int((time.monotonic() - _pi_t0) * 1000))
                 except Exception as e:
                     print(f"[Scheduler] 多周期洞察失败: {e}")
                     last_period_run_date = today_str  # 失败也标记，避免每分钟重试
+                    _record_run("period_insights", "fail", str(e), duration_ms=int((time.monotonic() - _pi_t0) * 1000))
 
                 # v1.2: 跑 AI Advisor + Executor (接 4 period 之后)
                 if last_trade_advisor_date != today_str:
                     print(f"[Scheduler] 触发 AI 自主交易 cycle (Advisor + Executor)...")
+                    _td_t0 = time.monotonic()
                     try:
                         from pipeline.trade_orchestrator import run_daily_cycle
                         trade_result = await run_daily_cycle(decision_date=today_str)
                         print(f"[Scheduler] AI 自主交易: {trade_result}")
+                        _record_run("trade_daily", "ok", duration_ms=int((time.monotonic() - _td_t0) * 1000))
                     except Exception as e:
                         print(f"[Scheduler] AI 自主交易 cycle 失败: {e}")
+                        _record_run("trade_daily", "fail", str(e), duration_ms=int((time.monotonic() - _td_t0) * 1000))
                     last_trade_advisor_date = today_str
+
+            # v1.2.4+: 每天 03:30 跑资产溢价 snapshot（5 个关键周期，赶在 04:00 period_insights 之前有完整数据）
+            if current_hour == 3 and time.localtime(now).tm_min >= 30 and last_premium_snapshot_date != today_str:
+                print(f"[Scheduler] 触发资产溢价 snapshot（每天 03:30 例行，200/300/365/400/500 天）...")
+                _ps_t0 = time.monotonic()
+                try:
+                    from scripts.build_premium_snapshot import main_async as premium_main_async
+                    import argparse
+                    from types import SimpleNamespace
+                    args = SimpleNamespace(
+                        db=None, category=None, days=500, snapshot_date=None,
+                        once=True, dry_run=False, no_sleep=True, verbose=False,
+                    )
+                    ps_result = await premium_main_async(args)
+                    print(f"[Scheduler] 资产溢价 snapshot: {ps_result.get('wrote', 0)} 写入 / {ps_result.get('skipped', 0)} 跳过")
+                    _record_run("premium_snapshot", "ok", duration_ms=int((time.monotonic() - _ps_t0) * 1000))
+                except Exception as e:
+                    print(f"[Scheduler] 资产溢价 snapshot 失败: {e}")
+                    _record_run("premium_snapshot", "fail", str(e), duration_ms=int((time.monotonic() - _ps_t0) * 1000))
+                last_premium_snapshot_date = today_str
 
             # v1.2: 每天 reflector_hour 跑 AI 自我反思
             if current_hour == reflector_hour and last_reflector_date != today_str:
                 print(f"[Scheduler] 触发 AI 自我反思 ({reflector_hour}:00)...")
+                _tr_t0 = time.monotonic()
                 try:
                     from pipeline.trade_reflector import run_reflection
                     reflect_result = await run_reflection(adjustment_date=today_str)
                     print(f"[Scheduler] AI 自我反思: {reflect_result}")
+                    _record_run("trade_reflector", "ok", duration_ms=int((time.monotonic() - _tr_t0) * 1000))
                 except Exception as e:
                     print(f"[Scheduler] AI 自我反思失败: {e}")
+                    _record_run("trade_reflector", "fail", str(e), duration_ms=int((time.monotonic() - _tr_t0) * 1000))
                 last_reflector_date = today_str
 
             # 每分钟检查一次

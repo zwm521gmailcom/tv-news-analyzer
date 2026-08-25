@@ -88,7 +88,7 @@ def _compute_stats(trades: list[dict]) -> dict:
         "avg_pnl_pct": avg_pnl_pct,
         "best_tag": best_tag,
         "worst_tag": worst_tag,
-        "tag_stats": {t: {"count": len(p), "win_rate": sum(1 for p in pnls if p > 0) / len(p), "avg_pnl": sum(pnls) / len(p)} for t, pnls in tag_pnl.items() if len(pnls) >= 2},
+        "tag_stats": {t: {"count": len(pnls), "win_rate": sum(1 for p in pnls if p > 0) / len(pnls), "avg_pnl": sum(pnls) / len(pnls)} for t, pnls in tag_pnl.items() if len(pnls) >= 2},
     }
 
 

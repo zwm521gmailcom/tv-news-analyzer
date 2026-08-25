@@ -171,14 +171,31 @@ body { background: var(--bg-primary); color: var(--text-primary); font-family: v
     <div class="cards" id="statusCards">
       <div class="card"><div class="card-label" data-i18n="trade.field.ai_paused">AI 状态</div><div class="card-value muted" id="aiStatusValue">—</div><div class="card-sub" id="aiStatusSub"></div></div>
       <div class="card"><div class="card-label" data-i18n="trade.field.current_open">当前持仓数</div><div class="card-value" id="openCount">0</div><div class="card-sub" id="openSub"></div></div>
-      <div class="card"><div class="card-label" data-i18n="trade.field.today_pnl">今日 P&L</div><div class="card-value" id="todayPnl">$0.00</div><div class="card-sub" id="todayPnlSub"></div></div>
-      <div class="card"><div class="card-label" data-i18n="trade.field.max_position_usd">单笔上限</div><div class="card-value" id="maxPos">$0</div><div class="card-sub" id="maxPosSub"></div></div>
+      <div class="card"><div class="card-label">总敞口 (USD)</div><div class="card-value" id="totalExposure">$0</div><div class="card-sub" style="color:var(--text-muted);">所有 open 持仓 quantity_usd 之和</div></div>
+      <div class="card"><div class="card-label">浮盈亏 (实时)</div><div class="card-value" id="unrealizedPnl">$0.00</div><div class="card-sub" id="unrealizedPnlSub">—</div></div>
     </div>
     <div class="cards">
+      <div class="card"><div class="card-label">今日已实现 P&L</div><div class="card-value" id="todayPnl">$0.00</div><div class="card-sub" id="todayPnlSub"></div></div>
+      <div class="card"><div class="card-label" data-i18n="trade.field.max_position_usd">单笔上限</div><div class="card-value" id="maxPos">$0</div><div class="card-sub" id="maxPosSub"></div></div>
       <div class="card"><div class="card-label" data-i18n="trade.field.max_ticker_usd">单 ticker 累计上限</div><div class="card-value" id="maxTicker">$0</div></div>
-      <div class="card"><div class="card-label" data-i18n="trade.field.max_positions">同时持仓上限</div><div class="card-value" id="maxPositions">∞</div><div class="card-sub" id="maxPositionsSub" data-i18n="trade.field.unlimited">无限制</div></div>
       <div class="card"><div class="card-label" data-i18n="trade.field.max_daily_loss">日亏损熔断</div><div class="card-value red" id="maxDailyLoss">$0</div></div>
+    </div>
+
+    <div class="cards">
+      <div class="card"><div class="card-label">🏆 表现最好</div><div class="card-value green" id="topPerformer">—</div><div class="card-sub" id="topPerformerSub"></div></div>
+      <div class="card"><div class="card-label">💔 表现最差</div><div class="card-value red" id="worstPerformer">—</div><div class="card-sub" id="worstPerformerSub"></div></div>
       <div class="card"><div class="card-label" data-i18n="trade.field.last_advisor">最近决策</div><div class="card-value muted" id="lastAdvisor" style="font-size:13px;">—</div><div class="card-sub" id="lastReview"></div></div>
+      <div class="card"><div class="card-label">最近反思</div><div class="card-value muted" id="lastReflect" style="font-size:13px;">—</div><div class="card-sub" id="lastReflectSub"></div></div>
+    </div>
+
+    <h3 style="margin: 24px 0 12px; font-size: 14px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">📡 AI 角色监控</h3>
+    <div class="cards">
+      <div class="card"><div class="card-label" data-i18n="trade.phase.global_narrative">🌍 全局叙事</div><div class="card-value muted" id="ps-global_narrative">—</div><div class="card-sub" id="ps-global_narrative-sub">每 6h</div></div>
+      <div class="card"><div class="card-label" data-i18n="trade.phase.review">📊 持仓 Review</div><div class="card-value muted" id="ps-review">—</div><div class="card-sub" id="ps-review-sub">每 6h</div></div>
+      <div class="card"><div class="card-label" data-i18n="trade.phase.period_insights">📅 4 周期洞察</div><div class="card-value muted" id="ps-period_insights">—</div><div class="card-sub" id="ps-period_insights-sub">每天 04:00</div></div>
+      <div class="card"><div class="card-label" data-i18n="trade.phase.trade_daily">🤖 AI 自主交易</div><div class="card-value muted" id="ps-trade_daily">—</div><div class="card-sub" id="ps-trade_daily-sub">每天 04:01</div></div>
+      <div class="card"><div class="card-label" data-i18n="trade.phase.trade_reflector">🪞 AI 自我反思</div><div class="card-value muted" id="ps-trade_reflector">—</div><div class="card-sub" id="ps-trade_reflector-sub">每天 23:00</div></div>
+      <div class="card"><div class="card-label" data-i18n="trade.phase.alert">⚠️ 连续失败告警</div><div class="card-value" id="ps-alert" style="font-size:14px;">—</div><div class="card-sub" id="ps-alert-sub"></div></div>
     </div>
 
     <div class="actions">
@@ -215,10 +232,27 @@ body { background: var(--bg-primary); color: var(--text-primary); font-family: v
   <div class="tab-panel" id="panel-reflection">
     <div class="loading" id="reflectionLoading">加载中…</div>
     <div class="list" id="reflectionList"></div>
+
+    <h3 style="margin: 24px 0 12px; font-size: 14px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">📊 按 ticker 表现</h3>
+    <div id="byTickerTable" class="loading">加载中…</div>
+
+    <h3 style="margin: 24px 0 12px; font-size: 14px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">📊 按 horizon 表现</h3>
+    <div id="byHorizonTable" class="loading">加载中…</div>
   </div>
 </main>
 
 <div class="toast" id="toast"></div>
+
+<!-- 新闻详情模态框 -->
+<div id="newsModal" style="display:none; position:fixed; top:0; left:0; width:100vw; height:100vh; background:rgba(0,0,0,0.75); z-index:3000; align-items:center; justify-content:center;">
+  <div id="newsModalContent" style="background:var(--bg-card); border:1px solid var(--border); border-radius:12px; max-width:720px; width:90%; max-height:80vh; overflow-y:auto; padding:24px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+      <h3 style="font-size:18px; color:var(--text-primary);">📰 新闻详情</h3>
+      <button class="btn" id="newsModalClose">关闭</button>
+    </div>
+    <div id="newsModalBody">加载中…</div>
+  </div>
+</div>
 
 <script src="/static/trade.js"></script>
 </body>

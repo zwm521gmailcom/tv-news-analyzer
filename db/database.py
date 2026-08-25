@@ -171,6 +171,61 @@ CREATE TABLE IF NOT EXISTS period_insights_history (
 );
 CREATE INDEX IF NOT EXISTS idx_history_period_time ON period_insights_history(period, generated_at DESC);
 
+-- ── 资产溢价快照 (v1.2.3+: Phase 1) ────────────────────────────────
+-- 每个 ticker 一个时间点的估值偏离度（vs 200/300/365/400/500 天窗口）
+-- append-only 点估值表（"基于当下"，每个 snapshot_at 都是 unix ts）
+CREATE TABLE IF NOT EXISTS asset_premium (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    snapshot_at         INTEGER NOT NULL,                -- unix ts（"当下"）
+    ticker              TEXT NOT NULL,                    -- yfinance 风格
+    category            TEXT NOT NULL,                    -- crypto/stock/commodity/fx
+    current_price       REAL NOT NULL,                    -- 此刻的收盘价
+    -- v1.2.4+: 5 周期窗口平均（200/300/365/400/500 天前 ±5 天平均价）
+    ma_200              REAL,                              -- 200 天前 ±5 天的均值
+    ma_300              REAL,                              -- 300 天前 ±5 天的均值
+    ma_365              REAL,                              -- 365 天前 ±5 天的均值
+    ma_400              REAL,                              -- 400 天前 ±5 天的均值
+    ma_500              REAL,                              -- 500 天前 ±5 天的均值
+    premium_pct_ma200   REAL,                              -- (current - ma_200) / ma_200 × 100
+    premium_pct_ma300   REAL,
+    premium_pct_ma365   REAL,
+    premium_pct_ma400   REAL,
+    premium_pct_ma500   REAL,
+    -- 旧字段（v1.2.2 兼容保留，v1.2.4 删除）
+    sma_20              REAL,
+    sma_50              REAL,
+    sma_200             REAL,
+    premium_pct_sma20   REAL,
+    premium_pct_sma50   REAL,
+    premium_pct_sma200  REAL,
+    data_points         INTEGER NOT NULL DEFAULT 0,            -- 实际用的历史数据点数
+    source              TEXT NOT NULL DEFAULT 'price_client',  -- 数据来源说明
+    note                TEXT,                              -- 备注（如 ticker 不可用）
+    created_at          INTEGER NOT NULL,
+    UNIQUE(snapshot_at, ticker)                            -- 同一天同 ticker 不重复
+);
+CREATE INDEX IF NOT EXISTS idx_premium_snapshot_at ON asset_premium(snapshot_at DESC);
+CREATE INDEX IF NOT EXISTS idx_premium_ticker ON asset_premium(ticker, snapshot_at DESC);
+CREATE INDEX IF NOT EXISTS idx_premium_category ON asset_premium(category, snapshot_at DESC);
+
+-- ── 新闻事件标签 (v1.2.3+ Phase 4) ────────────────────────────────
+-- LLM 给每条新闻打的 tag + sentiment + tickers_affected
+-- 用于详情页"相关事件"section，解释"为什么高估/低估"
+CREATE TABLE IF NOT EXISTS news_event_tags (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    news_id         TEXT NOT NULL,                -- raw_news.id
+    tag             TEXT NOT NULL,                -- 'earnings-beat'/'hack'/'ETF-approval'/'macro'/'regulation'/'merger'/'ipo'/'geopolitical'/'supply-shock'/'demand-spike' etc.
+    sentiment       TEXT NOT NULL CHECK(sentiment IN ('positive', 'negative', 'neutral')),
+    tickers_affected TEXT NOT NULL DEFAULT '[]',  -- JSON array of yfinance tickers
+    confidence      REAL NOT NULL DEFAULT 0.5,
+    reasoning       TEXT,                         -- LLM 一句话解释
+    created_at      INTEGER NOT NULL,
+    UNIQUE(news_id, tag)
+);
+CREATE INDEX IF NOT EXISTS idx_event_tags_news ON news_event_tags(news_id);
+CREATE INDEX IF NOT EXISTS idx_event_tags_ticker ON news_event_tags(tickers_affected);
+CREATE INDEX IF NOT EXISTS idx_event_tags_created ON news_event_tags(created_at DESC);
+
 -- ── AI 自主交易代理 (v1.2) ────────────────────────────────
 -- 4 张新表，全部 append-only / 幂等 / 永不删
 
@@ -182,7 +237,7 @@ CREATE TABLE IF NOT EXISTS trade_decisions (
     ticker                  TEXT NOT NULL,           -- yfinance ticker
     tv_ticker               TEXT,                    -- TradingView 原始 ticker
     direction               TEXT NOT NULL CHECK(direction IN ('long', 'short', 'close')),
-    action                  TEXT NOT NULL CHECK(action IN ('open', 'hold', 'close', 'skip')),
+    action                  TEXT NOT NULL CHECK(action IN ('open', 'hold', 'close', 'skip', 'trim')),
     confidence              REAL NOT NULL,
     horizon                 TEXT,                    -- daily / 3day / weekly / monthly
     reasoning               TEXT NOT NULL,
@@ -196,7 +251,9 @@ CREATE TABLE IF NOT EXISTS trade_decisions (
     references_decision_ids TEXT,                     -- JSON array
     references_summary_ids  TEXT,                     -- JSON array
     references_strategy_id  INTEGER,                  -- FK -> strategy_adjustments.id
-    created_at              INTEGER NOT NULL
+    universe_size          INTEGER,                    -- 本次 AI 调用考虑了多少候选 ticker
+    candidate_tickers      TEXT,                       -- JSON array of strings (yfinance ticker)
+    created_at             INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_decisions_date ON trade_decisions(decision_date DESC);
 CREATE INDEX IF NOT EXISTS idx_decisions_ticker ON trade_decisions(ticker, decision_date DESC);
@@ -279,16 +336,40 @@ _MIGRATIONS = [
     ("sector",      "ALTER TABLE raw_news ADD COLUMN sector TEXT"),
     ("corp_activity","ALTER TABLE raw_news ADD COLUMN corp_activity TEXT"),
     ("country",     "ALTER TABLE raw_news ADD COLUMN country TEXT"),
+    ("universe_size",  "ALTER TABLE trade_decisions ADD COLUMN universe_size INTEGER"),
+    ("candidate_tickers", "ALTER TABLE trade_decisions ADD COLUMN candidate_tickers TEXT"),
+    # asset_premium 5-horizon 列（v1.2.4+，关键日期 ±5 天窗口平均）
+    ("ma_200", "ALTER TABLE asset_premium ADD COLUMN ma_200 REAL"),
+    ("ma_300", "ALTER TABLE asset_premium ADD COLUMN ma_300 REAL"),
+    ("ma_365", "ALTER TABLE asset_premium ADD COLUMN ma_365 REAL"),
+    ("ma_400", "ALTER TABLE asset_premium ADD COLUMN ma_400 REAL"),
+    ("ma_500", "ALTER TABLE asset_premium ADD COLUMN ma_500 REAL"),
+    ("premium_pct_ma200", "ALTER TABLE asset_premium ADD COLUMN premium_pct_ma200 REAL"),
+    ("premium_pct_ma300", "ALTER TABLE asset_premium ADD COLUMN premium_pct_ma300 REAL"),
+    ("premium_pct_ma365", "ALTER TABLE asset_premium ADD COLUMN premium_pct_ma365 REAL"),
+    ("premium_pct_ma400", "ALTER TABLE asset_premium ADD COLUMN premium_pct_ma400 REAL"),
+    ("premium_pct_ma500", "ALTER TABLE asset_premium ADD COLUMN premium_pct_ma500 REAL"),
 ]
 
 
 async def _run_migrations(db: aiosqlite.Connection):
     """对已存在的旧库追加新列（幂等）"""
     cur = await db.execute("PRAGMA table_info(raw_news)")
-    existing = {row[1] async for row in cur}
+    existing_raw = {row[1] async for row in cur}
+
+    cur = await db.execute("PRAGMA table_info(trade_decisions)")
+    existing_dec = {row[1] async for row in cur}
+
     for col_name, sql in _MIGRATIONS:
-        if col_name not in existing:
-            await db.execute(sql)
+        # raw_news 的迁移用 existing_raw；trade_decisions 的迁移用 existing_dec
+        target = sql.split("ALTER TABLE ")[1].split(" ")[0]
+        existing_set = existing_raw if target == "raw_news" else existing_dec
+        if col_name not in existing_set:
+            try:
+                await db.execute(sql)
+            except Exception:
+                # 表可能还没建（首次 init），跳过即可——CREATE TABLE 已含该列
+                pass
 
     await db.executescript("""
         CREATE INDEX IF NOT EXISTS idx_raw_news_lang   ON raw_news(lang);

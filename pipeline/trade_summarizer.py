@@ -71,7 +71,8 @@ def _build_summary_prompt(ctx: dict) -> str:
   "what_didnt": ["忽视宏观利率风险", "止损位未设"],
   "logic_accuracy": 0.75,
   "key_turning_point": "8/19 20:00 鲍威尔讲话",
-  "tags": ["btc", "rate-sensitive", "macro-miss"]
+  "tags": ["btc", "rate-sensitive", "macro-miss"],
+  "related_news_ids": ["news-id-1", "news-id-2"]
 }}
 
 【硬规则】
@@ -80,6 +81,7 @@ def _build_summary_prompt(ctx: dict) -> str:
 - logic_accuracy: 0-1，根据入场逻辑 vs 实际结果
 - tags: 2-4 个关键词（小写 + dash）
 - key_turning_point: 一句话描述关键转折事件
+- related_news_ids: 如果能回忆起持仓期间触发了反转/盈利的具体新闻 id，列出；记不起来用 []
 
 只输出 JSON，不要其他文字"""
 
@@ -112,7 +114,7 @@ async def summarize_position(position_id: int) -> dict:
             await db.execute(
                 """UPDATE trade_history
                    SET summary=?, what_worked=?, what_didnt=?, logic_accuracy=?,
-                       key_turning_point=?, tags=?, summary_generated_at=?
+                       key_turning_point=?, tags=?, related_news_ids=?, summary_generated_at=?
                    WHERE position_id=?""",
                 (
                     parsed.get("summary", ""),
@@ -121,6 +123,7 @@ async def summarize_position(position_id: int) -> dict:
                     float(parsed.get("logic_accuracy", 0.5)),
                     parsed.get("key_turning_point", ""),
                     json.dumps(parsed.get("tags", []), ensure_ascii=False),
+                    json.dumps(parsed.get("related_news_ids", []), ensure_ascii=False),
                     int(time.time()),
                     position_id,
                 ),

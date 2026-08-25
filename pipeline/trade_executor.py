@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Optional
 
 from db.database import get_db
-from core.yfinance_client import get_close
+from core.price_client import get_close
 from core.risk_guard import check_recommendation, is_ai_paused
 from core.ticker_mapping import yfinance_to_tv, tv_to_yfinance
 
