@@ -67,6 +67,6 @@ Run `rg` checks for all referenced files and `git diff --check`.
 
 Confirm the new premium image exists, the six core paths are identical in both README files, and `/premium` remains described as the 550-asset page.
 
-- [ ] **Step 3: Commit and push**
+- [x] **Step 3: Commit and push**
 
 Run `git add README.md README.zh.md docs/screenshots/04-premium.png docs/specs/2026-08-25-readme-feature-gallery-design.md docs/plans/2026-08-25-readme-feature-gallery.md`, commit with `docs: refresh README feature gallery`, and push `main` to `origin`.
