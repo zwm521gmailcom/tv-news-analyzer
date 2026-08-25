@@ -34,12 +34,35 @@ _TV_TO_YF: dict[str, str] = {
 # Build reverse map (yfinance → TV) once
 _YF_TO_TV: dict[str, str] = {v: k for k, v in _TV_TO_YF.items()}
 
+_CRYPTO_BASES: frozenset[str] = frozenset({
+    "BTC", "ETH", "SOL", "BNB", "XRP", "ADA", "DOGE", "AVAX", "MATIC",
+    "DOT", "TRX", "LINK", "UNI", "LTC", "ATOM", "ETC", "BCH", "XLM",
+    "NEAR", "APT", "FIL", "ARB", "OP", "TON", "SHIB", "PEPE", "ICP",
+})
+
 
 def tv_to_yfinance(tv_ticker: str) -> str:
     """Map TradingView ticker → yfinance ticker. Unknown → pass-through."""
     if not tv_ticker:
         return ""
     return _TV_TO_YF.get(tv_ticker.strip().upper(), tv_ticker.strip())
+
+
+def canonical_ticker(ticker: str) -> str:
+    """Collapse equivalent TradingView/yfinance symbols to one identity."""
+    if not ticker:
+        return ""
+    raw = ticker.strip().upper()
+    mapped = _TV_TO_YF.get(raw, raw)
+    if mapped in _YF_TO_TV:
+        return mapped
+    if raw in _CRYPTO_BASES:
+        return f"{raw}-USD"
+    if raw.endswith("-USD") and raw[:-4] in _CRYPTO_BASES:
+        return raw
+    if raw.endswith("USD") and raw[:-3] in _CRYPTO_BASES:
+        return f"{raw[:-3]}-USD"
+    return mapped
 
 
 def yfinance_to_tv(yf_ticker: str) -> str:

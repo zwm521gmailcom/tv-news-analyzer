@@ -4,6 +4,7 @@ Trade Orchestrator — 串接 Advisor + Executor + Closer + Summarizer
 from __future__ import annotations
 
 import logging
+import threading
 
 from pipeline import trade_advisor, trade_executor, trade_closer, trade_summarizer
 from core.risk_guard import is_ai_paused
@@ -11,7 +12,21 @@ from core.risk_guard import is_ai_paused
 logger = logging.getLogger(__name__)
 
 
-async def run_daily_cycle(decision_date: str = None) -> dict:
+async def _run_with_lock(lock: threading.Lock, runner, *args, **kwargs) -> dict:
+    """Run one cycle at a time across scheduler and Flask event loops."""
+    if not lock.acquire(blocking=False):
+        return {"ok": False, "error": "already_running"}
+    try:
+        return await runner(*args, **kwargs)
+    finally:
+        lock.release()
+
+
+_daily_lock = threading.Lock()
+_review_lock = threading.Lock()
+
+
+async def _run_daily_cycle_unlocked(decision_date: str = None) -> dict:
     """
     04:01 跑：Advisor → Executor
     """
@@ -52,9 +67,17 @@ async def run_daily_cycle(decision_date: str = None) -> dict:
     }
 
 
-async def run_review_cycle(decision_date: str = None) -> dict:
+async def run_daily_cycle(decision_date: str = None) -> dict:
+    return await _run_with_lock(_daily_lock, _run_daily_cycle_unlocked, decision_date=decision_date)
+
+
+async def _run_review_cycle_unlocked(decision_date: str = None) -> dict:
     """
     每 6h 跑：Closer (含 Review)
     """
     result = await trade_closer.run_review_cycle()
     return result
+
+
+async def run_review_cycle(decision_date: str = None) -> dict:
+    return await _run_with_lock(_review_lock, _run_review_cycle_unlocked, decision_date=decision_date)

@@ -253,6 +253,7 @@ CREATE TABLE IF NOT EXISTS trade_decisions (
     references_strategy_id  INTEGER,                  -- FK -> strategy_adjustments.id
     universe_size          INTEGER,                    -- 本次 AI 调用考虑了多少候选 ticker
     candidate_tickers      TEXT,                       -- JSON array of strings (yfinance ticker)
+    quantity_usd           REAL,                       -- Advisor confidence-sized order amount
     created_at             INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_decisions_date ON trade_decisions(decision_date DESC);
@@ -338,6 +339,7 @@ _MIGRATIONS = [
     ("country",     "ALTER TABLE raw_news ADD COLUMN country TEXT"),
     ("universe_size",  "ALTER TABLE trade_decisions ADD COLUMN universe_size INTEGER"),
     ("candidate_tickers", "ALTER TABLE trade_decisions ADD COLUMN candidate_tickers TEXT"),
+    ("quantity_usd", "ALTER TABLE trade_decisions ADD COLUMN quantity_usd REAL"),
     # asset_premium 5-horizon 列（v1.2.4+，关键日期 ±5 天窗口平均）
     ("ma_200", "ALTER TABLE asset_premium ADD COLUMN ma_200 REAL"),
     ("ma_300", "ALTER TABLE asset_premium ADD COLUMN ma_300 REAL"),

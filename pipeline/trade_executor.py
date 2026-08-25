@@ -16,7 +16,7 @@ from typing import Optional
 from db.database import get_db
 from core.price_client import get_close
 from core.risk_guard import check_recommendation, is_ai_paused
-from core.ticker_mapping import yfinance_to_tv, tv_to_yfinance
+from core.ticker_mapping import canonical_ticker, yfinance_to_tv, tv_to_yfinance
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +46,8 @@ async def _read_pending_recommendations() -> list[dict]:
         async with get_db() as db:
             cur = await db.execute(
                 """SELECT id, decision_date, ticker, tv_ticker, direction, confidence,
-                          horizon, reasoning, supporting_themes, supporting_news_ids, risks
+                          horizon, reasoning, supporting_themes, supporting_news_ids, risks,
+                          quantity_usd
                    FROM trade_decisions
                    WHERE decision_type='recommendation'
                      AND action='open'
@@ -65,14 +66,18 @@ async def _read_pending_recommendations() -> list[dict]:
 async def _ticker_cumulative_open_usd(ticker: str) -> float:
     """某 ticker 当前 open positions 累计 USD"""
     try:
+        target = canonical_ticker(ticker)
         async with get_db() as db:
             cur = await db.execute(
-                """SELECT COALESCE(SUM(quantity_usd), 0) FROM trade_positions
-                   WHERE current_status='open' AND ticker=?""",
-                (ticker,),
+                """SELECT ticker, quantity_usd FROM trade_positions
+                   WHERE current_status='open'"""
             )
-            row = await cur.fetchone()
-        return float(row[0]) if row else 0.0
+            rows = await cur.fetchall()
+        return sum(
+            float(quantity or 0)
+            for row_ticker, quantity in rows
+            if canonical_ticker(row_ticker) == target
+        )
     except Exception as e:
         logger.warning("_ticker_cumulative_open_usd failed: %s", e)
         return 0.0
@@ -123,7 +128,7 @@ async def execute_one(decision_row: dict) -> dict:
     Returns: {"decision_id", "status", "position_id"?, "error"?}
     """
     decision_id = decision_row["id"]
-    ticker = decision_row["ticker"]
+    ticker = canonical_ticker(decision_row["ticker"])
     direction = decision_row["direction"]
     tv_ticker = decision_row.get("tv_ticker") or yfinance_to_tv(ticker)
     horizon = decision_row.get("horizon", "daily")
@@ -134,7 +139,7 @@ async def execute_one(decision_row: dict) -> dict:
         return {"decision_id": decision_id, "status": "skipped", "error": "AI_PAUSED"}
 
     # 2. 计算 quantity (clamp by risk guard)
-    suggested = float(decision_row.get("quantity_usd_suggested") or 0)
+    suggested = float(decision_row.get("quantity_usd") or 0)
     if suggested <= 0:
         # fallback from decision JSON: 解析 supporting_themes 等 (不直接含 qty)
         # 默认 $100
