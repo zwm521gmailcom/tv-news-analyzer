@@ -14,25 +14,52 @@
 
 ---
 
-## 📸 界面预览
+## 🔎 核心功能图片导览
 
-### 🏠 看板（首页）
+下面 6 个页面展示项目的主要使用路径：采集新闻、比较资产估值、生成 AI 洞察、分析数据分布、探索关系网络和观察自主交易。
 
-![Dashboard](docs/screenshots/01-dashboard.png)
+<table>
+<tr>
+<td width="50%" valign="top">
+<strong>🏠 新闻看板 · <code>/</code></strong><br>
+<img src="docs/screenshots/01-dashboard.png" alt="新闻看板" width="100%"><br>
+实时双语新闻流，支持市场、语言、搜索和时间筛选。
+</td>
+<td width="50%" valign="top">
+<strong>📈 资产溢价 · <code>/premium</code></strong><br>
+<img src="docs/screenshots/04-premium.png" alt="资产溢价类别" width="100%"><br>
+覆盖 16 类、550 个监控标的，支持国家筛选和 200/300/365/400/500 天窗口。
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<strong>🕒 AI 洞察 · <code>/timeline</code></strong><br>
+<img src="docs/screenshots/03-timeline.png" alt="AI 市场洞察" width="100%"><br>
+周期洞察和全局叙事串联主题、板块、事件与时间范围。
+</td>
+<td width="50%" valign="top">
+<strong>📊 数据分析 · <code>/analytics</code></strong><br>
+<img src="docs/screenshots/02-analytics.png" alt="数据分析看板" width="100%"><br>
+查看新闻数量、来源、市场、地区和时间分布。
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<strong>🕸️ 关系图谱 · <code>/graph</code></strong><br>
+<img src="docs/screenshots/05-graph.png" alt="关系图谱" width="100%"><br>
+追踪事件、市场、来源和标的之间的关联。
+</td>
+<td width="50%" valign="top">
+<strong>🤖 AI 自主交易 · <code>/trade</code></strong><br>
+<img src="docs/screenshots/trade-dashboard.png" alt="AI 自主交易看板" width="100%"><br>
+观察 5 角色 paper trading 闭环、风险限额、持仓、决策和复盘。
+</td>
+</tr>
+</table>
 
-### 📊 数据分析（麦肯锡风格）
-
-![Analytics](docs/screenshots/02-analytics.png)
-
-### 🕒 AI 市场洞察（时间线 + 4 周期 tab + 全局叙事）
-
-![Timeline](docs/screenshots/03-timeline.png)
+## 📸 完整页面截图
 
 ### 🗺️ ~~全球事件地图~~（v1.1.1 移除）
-
-### 🕸️ 关系图谱
-
-![Graph](docs/screenshots/05-graph.png)
 
 ### 🌀 3D 图谱（1404 节点 / 723 边）
 
@@ -54,15 +81,15 @@
 
 ![Config](docs/screenshots/10-config.png)
 
-### 🤖 AI 自主交易（5 角色闭环，v1.2.0 新增）
-
-![Trade Dashboard](docs/screenshots/trade-dashboard.png)
+### 🤖 AI 自主交易明细页面
 
 ![Trade Decisions](docs/screenshots/trade-decisions.png)
 
 ![Trade Positions](docs/screenshots/trade-positions.png)
 
 ![Trade History](docs/screenshots/trade-history.png)
+
+![Trade Reflection](docs/screenshots/trade-reflection.png)
 
 ---
 

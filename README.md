@@ -14,23 +14,50 @@
 
 ---
 
-## 📸 Screenshots
+## 🔎 Core Features at a Glance
 
-### 🏠 Dashboard (Home)
+The six views below show the main workflow: collect news, compare asset valuation, generate AI insights, analyze distributions, explore relationships, and review autonomous trading.
 
-![Dashboard](docs/screenshots/01-dashboard.png)
+<table>
+<tr>
+<td width="50%" valign="top">
+<strong>🏠 News Board · <code>/</code></strong><br>
+<img src="docs/screenshots/01-dashboard.png" alt="News board" width="100%"><br>
+Real-time bilingual news feed with market, language, search, and time filters.
+</td>
+<td width="50%" valign="top">
+<strong>📈 Asset Premium · <code>/premium</code></strong><br>
+<img src="docs/screenshots/04-premium.png" alt="Asset premium categories" width="100%"><br>
+550 monitored assets across 16 categories, with country filters and 200D/300D/365D/400D/500D windows.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<strong>🕒 AI Insights · <code>/timeline</code></strong><br>
+<img src="docs/screenshots/03-timeline.png" alt="AI market insights" width="100%"><br>
+Period insights and global narrative connect themes, sectors, events, and time ranges.
+</td>
+<td width="50%" valign="top">
+<strong>📊 Analytics · <code>/analytics</code></strong><br>
+<img src="docs/screenshots/02-analytics.png" alt="Analytics dashboard" width="100%"><br>
+Explore news volume, source mix, markets, regions, and time-based distributions.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<strong>🕸️ Relationship Graph · <code>/graph</code></strong><br>
+<img src="docs/screenshots/05-graph.png" alt="Relationship graph" width="100%"><br>
+Trace connections among events, markets, providers, and symbols.
+</td>
+<td width="50%" valign="top">
+<strong>🤖 AI Autonomous Trading · <code>/trade</code></strong><br>
+<img src="docs/screenshots/trade-dashboard.png" alt="AI autonomous trading dashboard" width="100%"><br>
+Observe the five-role paper-trading loop, risk limits, positions, decisions, and review history.
+</td>
+</tr>
+</table>
 
-### 📊 Analytics (McKinsey-style)
-
-![Analytics](docs/screenshots/02-analytics.png)
-
-### 🕒 AI Market Insights (Timeline + 4-period tabs + global narrative)
-
-![Timeline](docs/screenshots/03-timeline.png)
-
-### 🕸️ Relationship Graph
-
-![Graph](docs/screenshots/05-graph.png)
+## 📸 Full Page Screenshots
 
 ### 🌀 3D Graph (1404 nodes / 723 edges)
 
@@ -52,15 +79,15 @@
 
 ![Config](docs/screenshots/10-config.png)
 
-### 🤖 AI Autonomous Trading (5-role closed loop, v1.2.0+)
-
-![Trade Dashboard](docs/screenshots/trade-dashboard.png)
+### 🤖 AI Autonomous Trading Detail Views
 
 ![Trade Decisions](docs/screenshots/trade-decisions.png)
 
 ![Trade Positions](docs/screenshots/trade-positions.png)
 
 ![Trade History](docs/screenshots/trade-history.png)
+
+![Trade Reflection](docs/screenshots/trade-reflection.png)
 
 ---
 
