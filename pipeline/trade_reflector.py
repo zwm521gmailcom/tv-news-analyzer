@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from collections import defaultdict
 from typing import Optional
@@ -20,6 +21,7 @@ from pipeline.global_narrative import _minimax_request, _extract_json
 logger = logging.getLogger(__name__)
 
 _LOOKBACK_DAYS = 30
+_reflection_lock = threading.Lock()
 
 
 async def _read_recent_trades(days: int = _LOOKBACK_DAYS) -> list[dict]:
@@ -153,7 +155,7 @@ def _build_reflector_prompt(stats: dict, trades: list[dict]) -> str:
 只输出 JSON，不要其他文字"""
 
 
-async def run_reflection(adjustment_date: Optional[str] = None) -> dict:
+async def _run_reflection_unlocked(adjustment_date: Optional[str] = None) -> dict:
     """
     主入口：每日 23:00 跑。
     Returns: {"ok", "adjustment_id", "stats", "adjustments"}
@@ -224,3 +226,12 @@ async def run_reflection(adjustment_date: Optional[str] = None) -> dict:
         "adjustments": adjustments,
         "reasoning": reasoning,
     }
+
+
+async def run_reflection(adjustment_date: Optional[str] = None) -> dict:
+    if not _reflection_lock.acquire(blocking=False):
+        return {"ok": False, "error": "already_running", "adjustment_date": adjustment_date}
+    try:
+        return await _run_reflection_unlocked(adjustment_date=adjustment_date)
+    finally:
+        _reflection_lock.release()

@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Optional
 
 from db.database import get_db
-from core.yfinance_client import get_close
+from core.price_client import get_close
 from core.risk_guard import is_ai_paused
 from pipeline.global_narrative import _minimax_request, _extract_json
 from pipeline.period_insights import get_period_insight, PERIODS
@@ -240,17 +240,27 @@ async def run_review_cycle() -> dict:
 
     # 1. 拉当前价
     positions_with_price = []
+    skipped_position_ids = []
     for p in positions:
         cur_price = get_close(p["ticker"], _now_date())
         if cur_price is None or cur_price <= 0:
-            # yfinance 失败 → 跳过这个 position（保留 open，等下次）
-            logger.warning("Closer: yfinance no price for %s, skip", p["ticker"])
+            # 缺价时保留 open，但必须让调度器和 UI 看见降级状态。
+            logger.warning("Closer: no price for %s, skip", p["ticker"])
+            skipped_position_ids.append(p["id"])
             continue
         p["current_price"] = cur_price
         positions_with_price.append(p)
 
     if not positions_with_price:
-        return {"ok": True, "open_count": len(positions), "reviewed": 0, "closed": 0, "details": []}
+        return {
+            "ok": False,
+            "error": "price_unavailable",
+            "open_count": len(positions),
+            "reviewed": 0,
+            "closed": 0,
+            "skipped_position_ids": skipped_position_ids,
+            "details": [],
+        }
 
     # 2. 拉最新 4 period insight (advisor 已经用过缓存)
     insights_ctx = {}
@@ -268,7 +278,16 @@ async def run_review_cycle() -> dict:
 
     # 3. AI 评估
     ai_result = await _ai_review(positions_with_price, insights_ctx)
-    reviews_by_id = {r.get("position_id"): r for r in ai_result.get("reviews", [])}
+    ai_review_failed = (
+        not isinstance(ai_result, dict)
+        or not isinstance(ai_result.get("reviews"), list)
+        or not ai_result.get("reviews")
+    )
+    reviews_by_id = {
+        r.get("position_id"): r
+        for r in (ai_result.get("reviews", []) if isinstance(ai_result, dict) else [])
+        if isinstance(r, dict)
+    }
 
     # 4. 合并: AI 评估 + 硬条件 + 写 trade_history
     results = []
@@ -317,8 +336,11 @@ async def run_review_cycle() -> dict:
                     "action": "error", "error": str(e),
                 })
 
+    degraded_error = "ai_review_failed" if ai_review_failed else ("price_unavailable" if skipped_position_ids else None)
     return {
-        "ok": True,
+        "ok": not skipped_position_ids and not ai_review_failed,
+        **({"error": degraded_error} if degraded_error else {}),
+        **({"skipped_position_ids": skipped_position_ids} if skipped_position_ids else {}),
         "open_count": len(positions),
         "reviewed": len(positions_with_price),
         "closed": n_closed,

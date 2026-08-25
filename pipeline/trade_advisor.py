@@ -27,6 +27,7 @@ from pipeline.period_insights import get_period_insight, PERIODS
 from db.database import get_db
 from config import settings
 from core.ticker_mapping import (
+    canonical_ticker,
     known_tv_tickers,
     tv_to_yfinance,
     yfinance_to_tv,
@@ -181,19 +182,7 @@ def _normalize_ticker(ticker: str) -> str:
     导致 4/7 决策在 executor 阶段 yfinance_no_price 失败。
     这里做规范化；无法映射则原样返回（让后续 reject）。
     """
-    if not ticker:
-        return ""
-    t = ticker.strip()
-    # 如果已是 yfinance 风格（含 = / ^ / . / - 非 -USD 之外的 dash），返回原样
-    if any(c in t for c in ("=", "^", ".", "-")) and not t.upper().startswith("DXY"):
-        # 排除 DXY 这种"看上去是 yfinance 但其实是 TV"
-        if t.upper() != "DXY":
-            return t
-    # 尝试 TV → yfinance 映射
-    mapped = tv_to_yfinance(t)
-    if mapped and mapped != t:
-        return mapped
-    return t
+    return canonical_ticker(ticker)
 
 
 def _extract_symbols_from_insights(insights_ctx: dict) -> set[str]:
@@ -261,12 +250,12 @@ async def _build_ticker_universe(
     history_set = _extract_tickers_from_positions(open_positions, summaries)
 
     # 静态 → yfinance 规范化（用于 AI prompt）
-    universe_static = {tv_to_yfinance(t) for t in static_set}
-    universe_insight = {tv_to_yfinance(t) for t in insight_set}
-    universe_history = {tv_to_yfinance(t) for t in history_set if t}
+    universe_static = {_normalize_ticker(t) for t in static_set}
+    universe_insight = {_normalize_ticker(t) for t in insight_set}
+    universe_history = {_normalize_ticker(t) for t in history_set if t}
 
     # open positions 的 ticker 已是 yfinance 风格（executor 写入时规范过）
-    universe_open = {p.get("ticker") for p in open_positions if p.get("ticker")}
+    universe_open = {_normalize_ticker(p.get("ticker")) for p in open_positions if p.get("ticker")}
 
     all_set = universe_static | universe_insight | universe_history | universe_open
     return sorted(all_set)
@@ -707,9 +696,9 @@ async def _write_decisions(
                        (decision_date, decision_type, ticker, tv_ticker, direction, action,
                         confidence, horizon, reasoning, supporting_themes, supporting_news_ids, risks,
                         status, references_decision_ids, references_summary_ids, references_strategy_id,
-                        universe_size, candidate_tickers, created_at)
+                        universe_size, candidate_tickers, quantity_usd, created_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?,
-                               ?, ?, ?)""",
+                               ?, ?, ?, ?)""",
                     (
                         decision_date,
                         "recommendation",
@@ -728,6 +717,7 @@ async def _write_decisions(
                         strategy_id,
                         int(universe_size) if universe_size else 0,
                         candidate_tickers_json,
+                        float(rec.get("quantity_usd")) if rec.get("quantity_usd") is not None else None,
                         now,
                     ),
                 )
@@ -740,19 +730,20 @@ async def _write_decisions(
                     continue
                 origin_decision_id = position_origin_decision.get(pos_id)
                 refs_decisions_json = json.dumps([origin_decision_id] if origin_decision_id else [], ensure_ascii=False)
+                holding_ticker = _normalize_ticker(h.get("ticker", ""))
                 await db.execute(
                     """INSERT INTO trade_decisions
                        (decision_date, decision_type, ticker, tv_ticker, direction, action,
                         confidence, horizon, reasoning, supporting_themes, supporting_news_ids, risks,
                         status, references_decision_ids, references_summary_ids, references_strategy_id,
-                        universe_size, candidate_tickers, created_at)
+                        universe_size, candidate_tickers, quantity_usd, created_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?,
-                               ?, ?, ?)""",
+                               ?, ?, ?, ?)""",
                     (
                         decision_date,
                         "holding_advice",
-                        h.get("ticker", ""),
-                        h.get("tv_ticker"),
+                        holding_ticker,
+                        h.get("tv_ticker") or yfinance_to_tv(holding_ticker),
                         h.get("direction", "long"),
                         h.get("action", "hold"),
                         float(h.get("confidence", 0.5)),
@@ -766,6 +757,7 @@ async def _write_decisions(
                         strategy_id,
                         int(universe_size) if universe_size else 0,
                         candidate_tickers_json,
+                        None,
                         now,
                     ),
                 )

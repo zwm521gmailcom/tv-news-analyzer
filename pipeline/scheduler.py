@@ -9,6 +9,13 @@ from pipeline.orchestrator import Orchestrator
 from display.console import ConsoleDisplay
 
 
+def _result_status(result: dict) -> tuple[str, str]:
+    """Convert a cycle result into the persisted monitoring status."""
+    if not isinstance(result, dict) or not result.get("ok", False):
+        return "fail", str((result or {}).get("error", "cycle_failed"))
+    return "ok", ""
+
+
 def _record_run(key: str, status: str, error: str = "", duration_ms: Optional[int] = None) -> None:
     """Persist last-run status to system_state for monitoring.
 
@@ -60,6 +67,18 @@ def _record_run(key: str, status: str, error: str = "", duration_ms: Optional[in
                 conn.execute(
                     "INSERT OR REPLACE INTO system_state (key, value, updated_at) VALUES (?, ?, ?)",
                     (f"last_run_{key}_fail_count", "0", now_ts),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO system_state (key, value, updated_at) VALUES (?, ?, ?)",
+                    (f"last_run_{key}_error_msg", "", now_ts),
+                )
+                remaining = conn.execute(
+                    """SELECT COUNT(*) FROM system_state
+                       WHERE key LIKE 'last_run_%_fail_count' AND CAST(value AS INTEGER) > 0"""
+                ).fetchone()[0]
+                conn.execute(
+                    "INSERT OR REPLACE INTO system_state (key, value, updated_at) VALUES (?, ?, ?)",
+                    ("last_run_alert", "1" if remaining else "0", now_ts),
                 )
             conn.commit()
     except Exception as ex:
@@ -170,7 +189,8 @@ class Scheduler:
                     from pipeline.trade_orchestrator import run_review_cycle
                     review_result = await run_review_cycle()
                     print(f"[Scheduler] AI 持仓 Review: {review_result}")
-                    _record_run("review", "ok", duration_ms=int((time.monotonic() - _rv_t0) * 1000))
+                    rv_status, rv_error = _result_status(review_result)
+                    _record_run("review", rv_status, rv_error, duration_ms=int((time.monotonic() - _rv_t0) * 1000))
                 except Exception as e:
                     print(f"[Scheduler] AI 持仓 Review 失败: {e}")
                     _record_run("review", "fail", str(e), duration_ms=int((time.monotonic() - _rv_t0) * 1000))
@@ -201,7 +221,8 @@ class Scheduler:
                         from pipeline.trade_orchestrator import run_daily_cycle
                         trade_result = await run_daily_cycle(decision_date=today_str)
                         print(f"[Scheduler] AI 自主交易: {trade_result}")
-                        _record_run("trade_daily", "ok", duration_ms=int((time.monotonic() - _td_t0) * 1000))
+                        td_status, td_error = _result_status(trade_result)
+                        _record_run("trade_daily", td_status, td_error, duration_ms=int((time.monotonic() - _td_t0) * 1000))
                     except Exception as e:
                         print(f"[Scheduler] AI 自主交易 cycle 失败: {e}")
                         _record_run("trade_daily", "fail", str(e), duration_ms=int((time.monotonic() - _td_t0) * 1000))
@@ -235,7 +256,8 @@ class Scheduler:
                     from pipeline.trade_reflector import run_reflection
                     reflect_result = await run_reflection(adjustment_date=today_str)
                     print(f"[Scheduler] AI 自我反思: {reflect_result}")
-                    _record_run("trade_reflector", "ok", duration_ms=int((time.monotonic() - _tr_t0) * 1000))
+                    tr_status, tr_error = _result_status(reflect_result)
+                    _record_run("trade_reflector", tr_status, tr_error, duration_ms=int((time.monotonic() - _tr_t0) * 1000))
                 except Exception as e:
                     print(f"[Scheduler] AI 自我反思失败: {e}")
                     _record_run("trade_reflector", "fail", str(e), duration_ms=int((time.monotonic() - _tr_t0) * 1000))

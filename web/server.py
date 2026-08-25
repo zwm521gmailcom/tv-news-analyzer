@@ -1729,7 +1729,7 @@ def api_trade_positions_close():
             return jsonify({"error": "position_id 必填"}), 400
 
         import asyncio
-        from core.yfinance_client import get_close
+        from core.price_client import get_close
 
         db = get_db()
         row = db.execute(

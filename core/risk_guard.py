@@ -22,6 +22,7 @@ import time
 from typing import Optional
 
 from config import settings
+from core.ticker_mapping import canonical_ticker
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +44,7 @@ def is_ai_paused() -> bool:
         return bool(row and row[0] == "1")
     except Exception as e:
         logger.warning("is_ai_paused read failed: %s", e)
-        return False
+        return True
 
 
 def set_ai_paused(paused: bool) -> None:
@@ -71,20 +72,25 @@ def _count_open_positions() -> int:
         return int(row[0]) if row else 0
     except Exception as e:
         logger.warning("_count_open_positions failed: %s", e)
-        return 0
+        return None
 
 
 def _sum_open_ticker_usd(ticker: str) -> float:
     try:
+        target = canonical_ticker(ticker)
         with sqlite3.connect(_db_path(), timeout=5) as conn:
             row = conn.execute(
-                "SELECT COALESCE(SUM(quantity_usd), 0) FROM trade_positions WHERE current_status='open' AND ticker=?",
-                (ticker,),
-            ).fetchone()
-        return float(row[0]) if row else 0.0
+                """SELECT ticker, quantity_usd FROM trade_positions
+                   WHERE current_status='open'"""
+            ).fetchall()
+        return sum(
+            float(quantity or 0)
+            for row_ticker, quantity in row
+            if canonical_ticker(row_ticker) == target
+        )
     except Exception as e:
         logger.warning("_sum_open_ticker_usd failed: %s", e)
-        return 0.0
+        return None
 
 
 def _today_realized_pnl() -> float:
@@ -97,7 +103,7 @@ def _today_realized_pnl() -> float:
         return float(row[0]) if row else 0.0
     except Exception as e:
         logger.warning("_today_realized_pnl failed: %s", e)
-        return 0.0
+        return None
 
 
 # ── Limits (from settings.py) ───────────────────────────────────
@@ -134,15 +140,20 @@ def check_recommendation(
     """
     # 1. AI paused?
     if is_ai_paused():
-        return False, "AI 已暂停 (AI_PAUSED=true)"
+        return False, "风险状态不可用或 AI 已暂停 (AI_PAUSED=true)"
 
     # 2. Daily loss limit hit?
     today_pnl = _today_realized_pnl()
+    if today_pnl is None:
+        return False, "风险状态不可用：无法读取当日已实现盈亏"
     if today_pnl <= max_daily_loss():
         return False, f"今日亏损 {today_pnl:.2f} ≤ 熔断 {max_daily_loss():.2f}，AI 自动停止今日交易"
 
     # 3. Per-ticker cumulative limit?
+    ticker = canonical_ticker(ticker)
     already = _sum_open_ticker_usd(ticker)
+    if already is None:
+        return False, "风险状态不可用：无法读取当前持仓敞口"
     if already + quantity_usd > max_ticker_usd():
         return False, f"{ticker} 累计 {already + quantity_usd:.2f} > 上限 {max_ticker_usd():.2f} (已持仓 {already:.2f})"
 
