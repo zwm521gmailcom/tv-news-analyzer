@@ -3,6 +3,7 @@ TradingView News Dashboard — Web Server
 启动: python3 web/server.py
 访问: http://localhost:5888
 """
+import asyncio
 import json
 import sqlite3
 import time
@@ -13,11 +14,14 @@ import shutil
 import threading
 from datetime import datetime, timedelta
 from collections import Counter
+from statistics import median
+from typing import Optional
 from flask import Flask, jsonify, request, send_from_directory
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import settings as _settings
 from core.cookie_manager import inspect_cookie_runtime
+from core.ticker_names_zh import get_ticker_name_zh
 
 app = Flask(
     __name__,
@@ -841,6 +845,13 @@ def api_insights_compare():
 def index():
     return send_from_directory(WEB_DIR, "index.html")
 
+# ── 资产溢价页面 (v1.2.3+ Phase 3) ────────────────────────────
+
+@app.route("/premium")
+def premium_page():
+    return send_from_directory(WEB_DIR, "premium.html")
+
+
 @app.route("/analytics")
 def analytics():
     return send_from_directory(WEB_DIR, "analytics.html")
@@ -1364,7 +1375,7 @@ def trade_page():
 
 @app.route("/api/trade/status")
 def api_trade_status():
-    """AI 自主交易总览：风险状态 + 持仓数 + 今日 P&L + 最近决策时间。"""
+    """AI 自主交易总览：风险状态 + 持仓数 + 今日 P&L + 最近决策时间 + 持仓聚合 (unrealized/exposure)。"""
     try:
         from core.risk_guard import get_status
         risk = get_status()
@@ -1404,6 +1415,87 @@ def api_trade_status():
             "max_daily_loss":   float(getattr(_s, "MAX_DAILY_LOSS", -300.0)),
         }
 
+        # 持仓聚合 (v1.2.1+: 给 dashboard 加 unrealized P&L + 总 exposure)
+        position_stats = {
+            "open_count": risk.get("current_open_positions", 0),
+            "total_exposure_usd": 0.0,
+            "unrealized_pnl": 0.0,
+            "unrealized_pnl_pct_weighted": 0.0,
+            "by_ticker": {},  # ticker -> {qty_usd, unrealized_pnl, current_price, direction}
+            "top_performer": None,  # {ticker, pnl_pct}
+            "worst_performer": None,
+        }
+        try:
+            from core.price_client import get_close
+            db = get_db()
+            open_pos = db.execute(
+                """SELECT id, ticker, tv_ticker, direction, entry_price, entry_date,
+                          quantity_usd, created_at
+                   FROM trade_positions WHERE current_status='open' ORDER BY created_at DESC"""
+            ).fetchall()
+            today = time.strftime("%Y-%m-%d", time.localtime(time.time() + 8 * 3600))
+            total_exposure = 0.0
+            weighted_pct_sum = 0.0
+            weight_sum = 0.0
+            for p in open_pos:
+                p = dict(p)
+                ep = float(p["entry_price"] or 0)
+                qty = float(p["quantity_usd"] or 0)
+                total_exposure += qty
+                cur = None
+                try:
+                    cur = get_close(p["ticker"], today)
+                except Exception:
+                    cur = None
+                pnl = None
+                pnl_pct = None
+                if cur is not None and cur > 0 and ep > 0:
+                    if p["direction"] == "long":
+                        pnl = (cur - ep) * (qty / ep)
+                        pnl_pct = (cur - ep) / ep * 100
+                    else:
+                        pnl = (ep - cur) * (qty / ep)
+                        pnl_pct = (ep - cur) / ep * 100
+                    position_stats["unrealized_pnl"] += pnl
+                    weighted_pct_sum += pnl_pct * qty
+                    weight_sum += qty
+                # by ticker
+                tk = p["ticker"]
+                if tk not in position_stats["by_ticker"]:
+                    position_stats["by_ticker"][tk] = {
+                        "ticker": tk, "direction": p["direction"],
+                        "entry_price": ep, "current_price": cur,
+                        "quantity_usd": 0.0, "unrealized_pnl": 0.0,
+                        "positions": 0,
+                    }
+                bt = position_stats["by_ticker"][tk]
+                bt["quantity_usd"] += qty
+                bt["positions"] += 1
+                if pnl is not None:
+                    bt["unrealized_pnl"] += pnl
+                if cur is not None and bt.get("current_price") is None:
+                    bt["current_price"] = cur
+            position_stats["total_exposure_usd"] = round(total_exposure, 2)
+            position_stats["unrealized_pnl"] = round(position_stats["unrealized_pnl"], 2)
+            if weight_sum > 0:
+                position_stats["unrealized_pnl_pct_weighted"] = round(weighted_pct_sum / weight_sum, 2)
+
+            # top / worst performer
+            tickers_with_pnl = [
+                (tk, bt.get("unrealized_pnl", 0), bt.get("quantity_usd", 0))
+                for tk, bt in position_stats["by_ticker"].items()
+                if bt.get("unrealized_pnl") is not None
+            ]
+            if tickers_with_pnl:
+                top = max(tickers_with_pnl, key=lambda x: x[1])
+                worst = min(tickers_with_pnl, key=lambda x: x[1])
+                if top[2] > 0:
+                    position_stats["top_performer"] = {"ticker": top[0], "pnl": round(top[1], 2)}
+                if worst[2] > 0 and worst[0] != top[0]:
+                    position_stats["worst_performer"] = {"ticker": worst[0], "pnl": round(worst[1], 2)}
+        except Exception as e:
+            print(f"[api_trade_status] position_stats failed: {e}")
+
         return jsonify({
             "ok": True,
             "risk": risk,
@@ -1411,7 +1503,77 @@ def api_trade_status():
             "last_advisor":  last_advisor,
             "last_review":   last_review,
             "last_reflect":  last_reflect,
+            "position_stats": position_stats,
         })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/trade/phase_stats")
+def api_trade_phase_stats():
+    """每个 AI role 的 last_run_at / status / fail_count / error_msg / 触发 alert。
+
+    Reads from system_state table. 5 roles: global_narrative, review, period_insights, trade_daily, trade_reflector.
+    """
+    try:
+        db = get_db()
+        rows = db.execute(
+            "SELECT key, value, updated_at FROM system_state WHERE key LIKE 'last_run_%'"
+        ).fetchall()
+
+        # 按 role 聚合
+        roles_meta = {
+            "global_narrative": {"label": "\u5168\u5c40\u53d9\u4e8b", "emoji": "\ud83c\udf0d", "schedule": "\u6bcf 6h"},
+            "review":           {"label": "\u6301\u4ed3 Review", "emoji": "\ud83d\udcca", "schedule": "\u6bcf 6h"},
+            "period_insights":  {"label": "4 \u5468\u671f\u6d1e\u5bdf", "emoji": "\ud83d\udcc5", "schedule": "\u6bcf\u5929 04:00"},
+            "trade_daily":      {"label": "AI \u81ea\u4e3b\u4ea4\u6613", "emoji": "\ud83e\udd16", "schedule": "\u6bcf\u5929 04:01"},
+            "trade_reflector":  {"label": "AI \u81ea\u6211\u53cd\u601d", "emoji": "\ud83e\ude9e", "schedule": "\u6bcf\u5929 23:00"},
+        }
+
+        # 把 rows 转成 dict[role][suffix]
+        by_role = {r: {} for r in roles_meta}
+        for k, v, ts in rows:
+            for role in roles_meta:
+                if k == f"last_run_{role}_at":
+                    by_role[role]["at"] = {"value": int(v), "updated_at": int(ts)}
+                elif k == f"last_run_{role}_status":
+                    by_role[role]["status"] = {"value": v, "updated_at": int(ts)}
+                elif k == f"last_run_{role}_fail_count":
+                    by_role[role]["fail_count"] = {"value": int(v), "updated_at": int(ts)}
+                elif k == f"last_run_{role}_error_msg":
+                    by_role[role]["error_msg"] = {"value": v, "updated_at": int(ts)}
+                elif k == f"last_run_{role}_duration_ms":
+                    by_role[role]["duration_ms"] = {"value": int(v), "updated_at": int(ts)}
+                elif k == "last_run_alert":
+                    pass  # \u5168\u5c40 alert\uff0c\u5355\u72ec\u5904\u7406
+
+        alert = db.execute(
+            "SELECT value, updated_at FROM system_state WHERE key='last_run_alert'"
+        ).fetchone()
+
+        roles_out = {}
+        now_ts = int(time.time())
+        for role, meta in roles_meta.items():
+            at = by_role[role].get("at", {})
+            at_val = at.get("value")
+            roles_out[role] = {
+                "label": meta["label"],
+                "emoji": meta["emoji"],
+                "schedule": meta["schedule"],
+                "last_run_at": at_val,
+                "last_run_ago": (now_ts - at_val) if at_val else None,
+                "status": by_role[role].get("status", {}).get("value", "never_run"),
+                "fail_count": by_role[role].get("fail_count", {}).get("value", 0),
+                "error_msg": by_role[role].get("error_msg", {}).get("value"),
+                "duration_ms": by_role[role].get("duration_ms", {}).get("value"),
+            }
+
+        if alert:
+            alert_out = {"active": alert[0] == "1", "since": int(alert[1])}
+        else:
+            alert_out = {"active": False, "since": None}
+
+        return jsonify({"ok": True, "roles": roles_out, "alert": alert_out})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -1430,7 +1592,8 @@ def api_trade_decisions():
                 """SELECT id, decision_date, decision_type, ticker, tv_ticker, direction,
                           action, confidence, horizon, reasoning, supporting_themes,
                           supporting_news_ids, risks, status, executed_position_id,
-                          execution_error, references_strategy_id, created_at
+                          execution_error, references_decision_ids, references_summary_ids,
+                          references_strategy_id, universe_size, candidate_tickers, created_at
                    FROM trade_decisions
                    WHERE decision_date = ?
                    ORDER BY created_at DESC, id DESC""",
@@ -1441,7 +1604,8 @@ def api_trade_decisions():
                 """SELECT id, decision_date, decision_type, ticker, tv_ticker, direction,
                           action, confidence, horizon, reasoning, supporting_themes,
                           supporting_news_ids, risks, status, executed_position_id,
-                          execution_error, references_strategy_id, created_at
+                          execution_error, references_decision_ids, references_summary_ids,
+                          references_strategy_id, universe_size, candidate_tickers, created_at
                    FROM trade_decisions
                    ORDER BY created_at DESC, id DESC
                    LIMIT ?""",
@@ -1452,7 +1616,8 @@ def api_trade_decisions():
         for r in rows:
             d = dict(r)
             # Parse JSON
-            for jk in ("supporting_themes", "supporting_news_ids", "risks"):
+            for jk in ("supporting_themes", "supporting_news_ids", "risks",
+                       "references_decision_ids", "references_summary_ids", "candidate_tickers"):
                 if d.get(jk):
                     try:
                         d[jk] = json.loads(d[jk])
@@ -1468,7 +1633,7 @@ def api_trade_decisions():
 
 @app.route("/api/trade/positions")
 def api_trade_positions():
-    """所有持仓（open + closed，按创建时间倒序）。"""
+    """所有持仓（open + closed，按创建时间倒序）。open 持仓带 current_price + unrealized P&L。"""
     try:
         status_filter = request.args.get("status")  # 'open' / 'closed' / None=全部
         limit = int(request.args.get("limit", 100))
@@ -1496,7 +1661,59 @@ def api_trade_positions():
             ).fetchall()
 
         result = [dict(r) for r in rows]
-        return jsonify({"ok": True, "count": len(result), "positions": result})
+
+        # v1.2.1+: 给 open 持仓补 current_price + unrealized P&L（前端 UI 关键缺失）
+        open_rows = [p for p in result if p.get("current_status") == "open"]
+        if open_rows:
+            try:
+                from core.price_client import get_close
+                from datetime import datetime
+                today = time.strftime("%Y-%m-%d", time.localtime(time.time() + 8 * 3600))
+                for p in open_rows:
+                    try:
+                        cur = get_close(p["ticker"], today)
+                    except Exception:
+                        cur = None
+                    p["current_price"] = cur
+                    ep = float(p.get("entry_price") or 0)
+                    qty = float(p.get("quantity_usd") or 0)
+                    if cur is not None and cur > 0 and ep > 0:
+                        if p["direction"] == "long":
+                            pnl = (cur - ep) * (qty / ep)
+                            pnl_pct = (cur - ep) / ep * 100
+                        else:  # short
+                            pnl = (ep - cur) * (qty / ep)
+                            pnl_pct = (ep - cur) / ep * 100
+                        p["unrealized_pnl"] = round(pnl, 2)
+                        p["unrealized_pnl_pct"] = round(pnl_pct, 2)
+                    else:
+                        p["unrealized_pnl"] = None
+                        p["unrealized_pnl_pct"] = None
+                    # days_held
+                    try:
+                        d1 = datetime.strptime(p["entry_date"], "%Y-%m-%d")
+                        d2 = datetime.strptime(today, "%Y-%m-%d")
+                        p["days_held"] = (d2 - d1).days
+                    except Exception:
+                        p["days_held"] = None
+            except Exception as e:
+                print(f"[api_trade_positions] price enrichment failed: {e}")
+
+        # 汇总 stats（前端 dashboard 也用得上）
+        open_count = sum(1 for p in result if p.get("current_status") == "open")
+        total_exposure_usd = sum(float(p.get("quantity_usd") or 0) for p in result if p.get("current_status") == "open")
+        unrealized_total = sum(
+            float(p.get("unrealized_pnl") or 0)
+            for p in result
+            if p.get("current_status") == "open" and p.get("unrealized_pnl") is not None
+        )
+        stats = {
+            "open_count": open_count,
+            "total_exposure_usd": round(total_exposure_usd, 2),
+            "unrealized_pnl": round(unrealized_total, 2),
+        }
+
+        return jsonify({"ok": True, "count": len(result), "positions": result, "stats": stats})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -1572,24 +1789,16 @@ def api_trade_positions_close():
         except Exception as e:
             return jsonify({"error": f"DB 写入失败: {e}"}), 500
 
-        # 异步触发 summarizer（不阻塞响应）
+        # 异步触发 summarizer（不阻塞响应；Flask 是同步框架，用 asyncio.run 起新 loop）
         try:
             from pipeline.trade_summarizer import summarize_position
-            async def _run_summarize():
-                try:
-                    asyncio.get_event_loop()  # 若已有 loop 不会创建新的
-                except RuntimeError:
-                    pass
-                await summarize_position(position_id)
             try:
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                loop.run_until_complete(_run_summarize())
+                asyncio.run(summarize_position(position_id))
             except Exception as e:
-                # 不影响手动平仓结果
-                pass
-        except Exception:
-            pass
+                # summarizer 失败不影响手动平仓结果
+                print(f"[trade/positions/close] summarizer failed for position {position_id}: {e}")
+        except Exception as e:
+            print(f"[trade/positions/close] summarize trigger error: {e}")
 
         return jsonify({
             "ok": True,
@@ -1683,6 +1892,655 @@ def api_trade_reflections():
                     d[jk] = {} if jk == "confidence_in_patterns" else []
             result.append(d)
         return jsonify({"ok": True, "count": len(result), "reflections": result})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/trade/by_ticker")
+def api_trade_by_ticker():
+    """按 ticker 聚合 trade_history: 每个 ticker 的总交易数、胜率、总 P&L、平均 P&L、平均持仓天数。
+
+    Returns: {ok: True, items: [{ticker, direction, total, wins, losses, win_rate,
+                                total_pnl, avg_pnl, avg_pnl_pct, avg_held_days}]}
+    """
+    try:
+        db = get_db()
+        rows = db.execute(
+            """SELECT ticker, direction,
+                      COUNT(*) AS total,
+                      SUM(CASE WHEN realized_pnl > 0 THEN 1 ELSE 0 END) AS wins,
+                      SUM(CASE WHEN realized_pnl <= 0 THEN 1 ELSE 0 END) AS losses,
+                      ROUND(SUM(realized_pnl), 2) AS total_pnl,
+                      ROUND(AVG(realized_pnl), 2) AS avg_pnl,
+                      ROUND(AVG(realized_pnl_pct), 2) AS avg_pnl_pct,
+                      ROUND(AVG(held_days), 1) AS avg_held_days
+               FROM trade_history
+               GROUP BY ticker, direction
+               ORDER BY total_pnl DESC"""
+        ).fetchall()
+        return jsonify({
+            "ok": True,
+            "items": [dict(r) for r in rows],
+            "count": len(rows),
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/trade/by_horizon")
+def api_trade_by_horizon():
+    """按持仓周期 (horizon) 聚合: daily/3day/weekly/monthly 的表现对比。
+
+    Returns: {ok: True, items: [{horizon, total, wins, losses, win_rate,
+                                total_pnl, avg_pnl, avg_pnl_pct, avg_held_days}]}
+    """
+    try:
+        db = get_db()
+        rows = db.execute(
+            """SELECT COALESCE(d.horizon, 'unknown') AS horizon,
+                      COUNT(*) AS total,
+                      SUM(CASE WHEN h.realized_pnl > 0 THEN 1 ELSE 0 END) AS wins,
+                      SUM(CASE WHEN h.realized_pnl <= 0 THEN 1 ELSE 0 END) AS losses,
+                      ROUND(AVG(h.realized_pnl), 2) AS avg_pnl,
+                      ROUND(AVG(h.realized_pnl_pct), 2) AS avg_pnl_pct,
+                      ROUND(SUM(h.realized_pnl), 2) AS total_pnl,
+                      ROUND(AVG(h.held_days), 1) AS avg_held_days
+               FROM trade_history h
+               LEFT JOIN trade_positions p ON p.id = h.position_id
+               LEFT JOIN trade_decisions d ON d.id = p.decision_id
+               GROUP BY horizon
+               ORDER BY total_pnl DESC"""
+        ).fetchall()
+        return jsonify({
+            "ok": True,
+            "items": [dict(r) for r in rows],
+            "count": len(rows),
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ── 资产溢价 API (v1.2.3+ Phase 2) ────────────────────────────
+
+def _effective_premium(row: dict) -> Optional[float]:
+    """COALESCE 兜底链：ma_500 → ma_400 → ma_365 → ma_300 → ma_200。
+
+    优先用最久基线（ma_500），如果 NULL 则回退到短期基线（ma_200）。
+    让 UI 在长 horizon 拿不到数据时仍能展示。
+
+    v1.2.4+: 5-horizon snapshot 中，长周期字段在数据源不可用或限速时
+    可能为 NULL。COALESCE 兜底保证端点仍能返回较短周期的有效值。
+    """
+    for k in ("premium_pct_ma500", "premium_pct_ma400", "premium_pct_ma365", "premium_pct_ma300", "premium_pct_ma200"):
+        v = row.get(k)
+        if v is not None:
+            return float(v)
+    return None
+
+
+def _premium_category_stats(bucket: dict) -> dict:
+    """生成类别的稳健统计：中位数、方向广度和 500D 完整率。"""
+    values = bucket.get("values", [])
+    count = bucket.get("count", 0)
+    valid_count = len(values)
+    return {
+        "count": count,
+        "valid_count": valid_count,
+        "overvalued": bucket.get("overvalued", 0),
+        "undervalued": bucket.get("undervalued", 0),
+        "neutral": bucket.get("neutral", 0),
+        "avg_premium_pct": round(sum(values) / valid_count if valid_count else 0, 2),
+        "median_premium_pct": round(float(median(values)) if values else 0, 2),
+        "overvalued_pct": round(bucket.get("overvalued", 0) / valid_count * 100 if valid_count else 0, 2),
+        "undervalued_pct": round(bucket.get("undervalued", 0) / valid_count * 100 if valid_count else 0, 2),
+        "complete_500d_pct": round(bucket.get("complete_500d", 0) / count * 100 if count else 0, 2),
+    }
+
+
+def _premium_asset_metadata() -> dict[str, dict]:
+    """加载一次资产注册表，给新资产提供中文名和核心标记。"""
+    try:
+        from core.universe import get_cached_asset_registry, get_static_asset_registry
+        # 优先使用回填时已经写入的动态缓存，保证页面的 500 个注册标的与本次快照一致；
+        # 没有缓存时才退回静态注册表，展示层不会因 CoinGecko 请求被阻塞。
+        assets = get_cached_asset_registry() or get_static_asset_registry()
+        return {asset["ticker"]: asset for asset in assets}
+    except Exception:
+        return {}
+
+
+def _premium_country_filter() -> str | None:
+    """Return a normalized country filter; empty/all means no filter."""
+    value = (request.args.get("country") or "").strip()
+    return None if not value or value.lower() in {"all", "*"} else value
+
+
+def _premium_asset_country(asset_meta: dict[str, dict], ticker: str, category: str | None = None) -> str:
+    """Read registry country metadata with a stable fallback for old rows."""
+    meta = asset_meta.get(ticker, {})
+    if meta.get("country"):
+        return meta["country"]
+    from core.asset_countries import get_asset_country
+    return get_asset_country(ticker, category or meta.get("category"))
+
+
+@app.route("/api/premium/countries")
+def api_premium_countries():
+    """Return country groups that actually occur in the latest monitored snapshot."""
+    try:
+        db = get_db()
+        row = db.execute("SELECT MAX(snapshot_at) FROM asset_premium").fetchone()
+        latest_ts = row[0] if row and row[0] else None
+        if not latest_ts:
+            return jsonify({"ok": True, "snapshot_at": None, "total_monitored": 0, "items": []})
+        rows = db.execute(
+            "SELECT ticker, category FROM asset_premium WHERE snapshot_at = ?",
+            (latest_ts,),
+        ).fetchall()
+        asset_meta = _premium_asset_metadata()
+        counts: dict[str, int] = {}
+        for r in rows:
+            country = _premium_asset_country(asset_meta, r["ticker"], r["category"])
+            counts[country] = counts.get(country, 0) + 1
+        items = [{"country": country, "count": count} for country, count in counts.items()]
+        items.sort(key=lambda item: (-item["count"], item["country"]))
+        return jsonify({
+            "ok": True,
+            "snapshot_at": latest_ts,
+            "total_monitored": len(rows),
+            "items": items,
+        })
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/premium/summary")
+def api_premium_summary():
+    """全市场统计（基于最新 snapshot_at）：
+    低估/高估/中性个数 + 平均溢价率 + Top 偏离榜。
+    """
+    try:
+        db = get_db()
+        # 找最新 snapshot_at
+        row = db.execute("SELECT MAX(snapshot_at) FROM asset_premium").fetchone()
+        latest_ts = row[0] if row and row[0] else None
+        if not latest_ts:
+            return jsonify({"ok": True, "empty": True, "summary": None})
+
+        rows = db.execute(
+            """SELECT ticker, category, current_price, ma_200, ma_300, ma_400, ma_500,
+                      premium_pct_ma200, premium_pct_ma300, premium_pct_ma365,
+                      premium_pct_ma400, premium_pct_ma500
+               FROM asset_premium WHERE snapshot_at = ?""",
+            (latest_ts,),
+        ).fetchall()
+        asset_meta = _premium_asset_metadata()
+        country_filter = _premium_country_filter()
+        # A replacement universe intentionally keeps old snapshot rows for
+        # auditability. Current summary cards must count only the active
+        # registry when those historical rows make the snapshot larger than
+        # the configured universe.
+        if not country_filter and len(rows) > len(asset_meta):
+            registry_tickers = set(asset_meta)
+            rows = [r for r in rows if r["ticker"] in registry_tickers]
+        if country_filter:
+            rows = [
+                r for r in rows
+                if _premium_asset_country(asset_meta, r["ticker"], r["category"]) == country_filter
+            ]
+
+        # 统计（用 COALESCE 兜底链 ma_500 → ma_200，最稳）
+        overvalued = []  # 高估: effective_premium > 0
+        undervalued = []  # 低估: < 0
+        neutral = []
+        total_premium = 0.0
+        cnt_with_premium = 0
+        by_cat = {}
+        for r in rows:
+            r = dict(r)
+            r["effective_premium_pct"] = _effective_premium(r)
+            cat = r["category"]
+            by_cat.setdefault(cat, {"overvalued": 0, "undervalued": 0, "neutral": 0, "values": [], "complete_500d": 0, "count": 0})
+            by_cat[cat]["count"] += 1
+            if r.get("ma_500") is not None:
+                by_cat[cat]["complete_500d"] += 1
+
+            p = r["effective_premium_pct"]
+            if p is None:
+                neutral.append(r)
+                by_cat[cat]["neutral"] += 1
+            elif p > 0:
+                overvalued.append(r)
+                by_cat[cat]["overvalued"] += 1
+                total_premium += p
+                cnt_with_premium += 1
+                by_cat[cat]["values"].append(p)
+            else:
+                undervalued.append(r)
+                by_cat[cat]["undervalued"] += 1
+                total_premium += p
+                cnt_with_premium += 1
+                by_cat[cat]["values"].append(p)
+
+        # Top 5 高估 / Top 5 低估（按 effective_premium 排序）
+        overvalued_sorted = sorted(overvalued, key=lambda x: x.get("effective_premium_pct") or 0, reverse=True)[:5]
+        undervalued_sorted = sorted(undervalued, key=lambda x: x.get("effective_premium_pct") or 0)[:5]
+
+        avg_premium = total_premium / cnt_with_premium if cnt_with_premium else 0
+
+        return jsonify({
+            "ok": True,
+            "snapshot_at": latest_ts,
+            "snapshot_at_iso": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(latest_ts)),
+            "totals": {
+                "all": len(rows),
+                "overvalued": len(overvalued),
+                "undervalued": len(undervalued),
+                "neutral": len(neutral),
+                "avg_premium_pct": round(avg_premium, 2),
+            },
+            "by_category": {cat: _premium_category_stats(v) for cat, v in by_cat.items()},
+            "top_overvalued": [{"ticker": r["ticker"], "name_zh": asset_meta.get(r["ticker"], {}).get("name_zh") or get_ticker_name_zh(r["ticker"]), "category": r["category"],
+                                "premium_pct": round(r.get("effective_premium_pct") or 0, 2)} for r in overvalued_sorted],
+            "top_undervalued": [{"ticker": r["ticker"], "name_zh": asset_meta.get(r["ticker"], {}).get("name_zh") or get_ticker_name_zh(r["ticker"]), "category": r["category"],
+                                  "premium_pct": round(r.get("effective_premium_pct") or 0, 2)} for r in undervalued_sorted],
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/premium/by_category_heatmap")
+def api_premium_by_category_heatmap():
+    """v1.2.3+: 类别热度图。
+
+    返回每个类别的: total, overvalued, undervalued, neutral, avg_premium_pct
+    （直接用 /api/premium/summary 的 by_category 即可，但额外加上 universe 类别——0 ticker 的也显示）
+    """
+    try:
+        from core.universe import get_categories
+        # 先用 summary 算已有数据
+        db = get_db()
+        row = db.execute("SELECT MAX(snapshot_at) FROM asset_premium").fetchone()
+        latest_ts = row[0] if row and row[0] else None
+        by_cat = {}
+        all_bucket = {"count": 0, "overvalued": 0, "undervalued": 0, "neutral": 0, "values": [], "complete_500d": 0}
+        core_bucket = {"count": 0, "overvalued": 0, "undervalued": 0, "neutral": 0, "values": [], "complete_500d": 0}
+        asset_meta = _premium_asset_metadata()
+        country_filter = _premium_country_filter()
+        if latest_ts:
+            rows = db.execute(
+                """SELECT ticker, category, ma_500,
+                          premium_pct_ma200, premium_pct_ma300, premium_pct_ma365,
+                          premium_pct_ma400, premium_pct_ma500
+                   FROM asset_premium
+                   WHERE snapshot_at = ?""",
+                (latest_ts,),
+            ).fetchall()
+            if not country_filter and len(rows) > len(asset_meta):
+                registry_tickers = set(asset_meta)
+                rows = [r for r in rows if r["ticker"] in registry_tickers]
+            for r in rows:
+                if country_filter and _premium_asset_country(asset_meta, r["ticker"], r["category"]) != country_filter:
+                    continue
+                cat = r["category"]
+                bucket = by_cat.setdefault(cat, {"count": 0, "overvalued": 0, "undervalued": 0, "neutral": 0, "values": [], "complete_500d": 0})
+                bucket["count"] += 1
+                all_bucket["count"] += 1
+                is_core = bool(asset_meta.get(r["ticker"], {}).get("is_core", False))
+                if is_core:
+                    core_bucket["count"] += 1
+                if r["ma_500"] is not None:
+                    bucket["complete_500d"] += 1
+                    all_bucket["complete_500d"] += 1
+                    if is_core:
+                        core_bucket["complete_500d"] += 1
+                p = _effective_premium(dict(r))
+                if p is None:
+                    bucket["neutral"] += 1
+                    all_bucket["neutral"] += 1
+                    if is_core:
+                        core_bucket["neutral"] += 1
+                elif p > 0:
+                    bucket["overvalued"] += 1
+                    bucket["values"].append(p)
+                    all_bucket["overvalued"] += 1
+                    all_bucket["values"].append(p)
+                    if is_core:
+                        core_bucket["overvalued"] += 1
+                        core_bucket["values"].append(p)
+                else:
+                    bucket["undervalued"] += 1
+                    bucket["values"].append(p)
+                    all_bucket["undervalued"] += 1
+                    all_bucket["values"].append(p)
+                    if is_core:
+                        core_bucket["undervalued"] += 1
+                        core_bucket["values"].append(p)
+
+        # 合并 universe 中所有类别（即使没数据也显示）。类别总数以注册表为准，
+        # valid_count 仍然只统计本次确实拿到行情的标的，避免把“未覆盖”误报成有效数据。
+        all_cats = get_categories()
+        configured_by_cat = {}
+        for meta in asset_meta.values():
+            cat = meta.get("category")
+            if cat and (not country_filter or meta.get("country") == country_filter):
+                configured_by_cat[cat] = configured_by_cat.get(cat, 0) + 1
+        if country_filter:
+            # 国家筛选与 summary 使用同一快照口径；注册表中没有当前行情的资产不计入卡片 total。
+            configured_by_cat = {cat: bucket.get("count", 0) for cat, bucket in by_cat.items()}
+        def make_card(category, configured_count, bucket):
+            bucket = dict(bucket)
+            bucket["count"] = configured_count
+            data = _premium_category_stats(bucket)
+            return {
+                "category": category,
+                "total": data["count"],
+                "count": data["count"],
+                "valid_count": data["valid_count"],
+                "overvalued": data["overvalued"],
+                "undervalued": data["undervalued"],
+                "neutral": data["neutral"],
+                "avg_premium_pct": data["avg_premium_pct"],
+                "median_premium_pct": data["median_premium_pct"],
+                "overvalued_pct": data["overvalued_pct"],
+                "undervalued_pct": data["undervalued_pct"],
+                "complete_500d_pct": data["complete_500d_pct"],
+            }
+
+        configured_total = sum(1 for meta in asset_meta.values() if not country_filter or meta.get("country") == country_filter)
+        configured_core = sum(1 for meta in asset_meta.values() if meta.get("is_core") and (not country_filter or meta.get("country") == country_filter))
+        if country_filter:
+            configured_total = all_bucket["count"]
+            configured_core = core_bucket["count"]
+        result = [
+            make_card("all_assets", configured_total, all_bucket),
+            make_card("core_assets", configured_core, core_bucket),
+        ]
+        for cat in all_cats:
+            bucket = by_cat.get(cat, {"count": 0, "values": []})
+            result.append(make_card(cat, configured_by_cat.get(cat, bucket.get("count", 0)), bucket))
+        return jsonify({
+            "ok": True,
+            "snapshot_at": latest_ts,
+            "count": len(result),
+            "items": result,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/premium/by_category")
+def api_premium_by_category():
+    """某个类别或全部资产的最新 snapshot；limit=all 不截断（安全上限 550）。"""
+    try:
+        category = request.args.get("category", "crypto")
+        raw_limit = request.args.get("limit", "all")
+        limit = None if raw_limit.lower() in ("all", "0") else max(1, min(int(raw_limit), 550))
+        category_lower = category.lower()
+        core_only = request.args.get("core", "").lower() in ("1", "true", "yes") or category_lower == "core_assets"
+        category_all = category_lower in ("all", "*", "core_assets")
+
+        db = get_db()
+        # 找最新 snapshot_at
+        row = db.execute("SELECT MAX(snapshot_at) FROM asset_premium").fetchone()
+        latest_ts = row[0] if row and row[0] else None
+        asset_meta = _premium_asset_metadata()
+        registry = list(asset_meta.values())
+        country_filter = _premium_country_filter()
+        if not latest_ts and not category_all:
+            return jsonify({"ok": True, "category": category, "items": [], "count": 0})
+
+        query = """SELECT ticker, category, current_price, ma_200, ma_300, ma_365, ma_400, ma_500,
+                          premium_pct_ma200, premium_pct_ma300, premium_pct_ma365,
+                          premium_pct_ma400, premium_pct_ma500, data_points
+                   FROM asset_premium
+                   WHERE snapshot_at = ?"""
+        params: list = [latest_ts]
+        if not category_all:
+            query += " AND category = ?"
+            params.append(category)
+        query += " ORDER BY ABS(COALESCE(premium_pct_ma500, premium_pct_ma400, premium_pct_ma365, premium_pct_ma300, premium_pct_ma200)) DESC NULLS LAST"
+        # For the complete registry view, filter historical rows against the
+        # current registry before applying the UI limit. Old-universe rows can
+        # otherwise consume the SQL LIMIT and make low-premium current assets
+        # appear unavailable.
+        if limit is not None and not country_filter and not category_all:
+            query += " LIMIT ?"
+            params.append(limit)
+        elif not country_filter and not category_all:
+            query += " LIMIT 550"
+        rows = [dict(r) for r in db.execute(query, tuple(params)).fetchall()] if latest_ts else []
+
+        items = []
+        # “全部资产”必须显示完整注册表：没有行情的标的也保留一行，明确标记为缺失，
+        # 这样用户不会因为数据源不可用而误以为该标的不在监控范围内。
+        if category_all:
+            registry = [
+                meta for meta in registry
+                if not country_filter or meta.get("country") == country_filter
+            ]
+            registry_tickers = {meta.get("ticker") for meta in registry if meta.get("ticker")}
+            # 只展示当前 550 资产注册表；历史快照中可能残留旧 universe 标的，不能污染资产总数。
+            rows = [r for r in rows if r.get("ticker") in registry_tickers]
+            row_by_ticker = {r["ticker"]: r for r in rows}
+            for meta in registry:
+                ticker = meta.get("ticker")
+                if ticker and ticker not in row_by_ticker:
+                    row_by_ticker[ticker] = {
+                        "ticker": ticker,
+                        "category": meta.get("category", "unknown"),
+                        "current_price": None,
+                        "ma_200": None,
+                        "ma_300": None,
+                        "ma_365": None,
+                        "ma_400": None,
+                        "ma_500": None,
+                        "premium_pct_ma200": None,
+                        "premium_pct_ma300": None,
+                        "premium_pct_ma365": None,
+                        "premium_pct_ma400": None,
+                        "premium_pct_ma500": None,
+                        "data_points": 0,
+                    }
+            # 未筛选时保留完整注册表，便于用户看到没有行情的配置资产。
+            # 国家筛选只针对当前监控快照，避免出现“统计 8 个、清单 58 个”的口径冲突。
+            if not country_filter:
+                existing_tickers = {r["ticker"] for r in rows}
+                rows = list(rows) + [row_by_ticker[t] for t in (m.get("ticker") for m in registry)
+                                     if t and t not in existing_tickers]
+
+        for r in rows:
+            d = dict(r)
+            meta = asset_meta.get(d.get("ticker"), {})
+            d["name_zh"] = meta.get("name_zh") or get_ticker_name_zh(d.get("ticker"))
+            d["country"] = _premium_asset_country(asset_meta, d.get("ticker"), d.get("category"))
+            if country_filter and d["country"] != country_filter:
+                continue
+            d["is_core"] = bool(meta.get("is_core", False))
+            d["data_quality"] = "complete" if d.get("ma_500") is not None else ("partial" if _effective_premium(d) is not None else "unavailable")
+            if core_only and not d["is_core"]:
+                continue
+            # round floats for JSON
+            for k in ("current_price", "ma_200", "ma_300", "ma_365", "ma_400", "ma_500"):
+                if d.get(k) is not None:
+                    d[k] = round(d[k], 4)
+            for k in ("premium_pct_ma200", "premium_pct_ma300", "premium_pct_ma365", "premium_pct_ma400", "premium_pct_ma500"):
+                if d.get(k) is not None:
+                    d[k] = round(d[k], 2)
+            # v1.2.3+: COALESCE 兜底链给前端用
+            d["effective_premium_pct"] = _effective_premium(d)
+            if d["effective_premium_pct"] is not None:
+                d["effective_premium_pct"] = round(d["effective_premium_pct"], 2)
+            items.append(d)
+
+        if limit is not None:
+            items = items[:limit]
+        configured_count = (sum(1 for meta in registry if meta.get("is_core")) if core_only else len(registry)) if category_all else None
+        if category_all and country_filter:
+            configured_count = len(items)
+        available_count = sum(1 for r in items if r.get("current_price") is not None)
+
+        return jsonify({
+            "ok": True,
+            "category": category,
+            "snapshot_at": latest_ts,
+            "count": len(items),
+            "total_count": len(items),
+            "universe_target_count": configured_count,
+            "available_count": available_count if category_all else len(items),
+            "missing_count": max(0, configured_count - available_count) if configured_count is not None else 0,
+            "items": items,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/premium/ticker/<ticker>")
+def api_premium_ticker(ticker):
+    """单个 ticker 的近期时间序列。days=30 默认。
+
+    返回: {ticker, days, history: [{snapshot_at, current_price, sma_*, premium_*, data_points}]}
+    """
+    try:
+        from core.ticker_mapping import tv_to_yfinance
+        yf_ticker = tv_to_yfinance(ticker) or ticker
+        days = int(request.args.get("days", 30))
+        days = max(1, min(days, 365))
+
+        db = get_db()
+        rows = db.execute(
+            """SELECT snapshot_at, current_price, ma_200, ma_300, ma_365, ma_400, ma_500,
+                      premium_pct_ma200, premium_pct_ma300, premium_pct_ma365,
+                      premium_pct_ma400, premium_pct_ma500, data_points
+               FROM asset_premium
+               WHERE ticker = ? AND snapshot_at >= ?
+               ORDER BY snapshot_at DESC
+               LIMIT ?""",
+            (yf_ticker, int(time.time()) - days * 86400, days),
+        ).fetchall()
+
+        history = []
+        for r in rows:
+            d = dict(r)
+            d["name_zh"] = get_ticker_name_zh(d.get("ticker"))
+            for k in ("current_price", "ma_200", "ma_300", "ma_365", "ma_400", "ma_500"):
+                if d.get(k) is not None:
+                    d[k] = round(d[k], 4)
+            for k in ("premium_pct_ma200", "premium_pct_ma300", "premium_pct_ma365", "premium_pct_ma400", "premium_pct_ma500"):
+                if d.get(k) is not None:
+                    d[k] = round(d[k], 2)
+            # v1.2.3+: COALESCE 兜底链给前端 sparkline 用
+            d["effective_premium_pct"] = _effective_premium(d)
+            if d["effective_premium_pct"] is not None:
+                d["effective_premium_pct"] = round(d["effective_premium_pct"], 2)
+            history.append(d)
+
+        history.sort(key=lambda x: x["snapshot_at"])  # 升序给 sparkline 用
+
+        return jsonify({
+            "ok": True,
+            "ticker": yf_ticker,
+            "days": days,
+            "count": len(history),
+            "history": history,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/premium/snapshot_at")
+def api_premium_snapshot_at():
+    """指定时间点的全市场快照（时光机）。
+    ?ts=1234567890 (unix 秒) → 返回那个时间点的所有 ticker 状态。
+    """
+    try:
+        ts = int(request.args.get("ts", 0))
+        if ts <= 0:
+            return jsonify({"error": "ts 必填（unix 秒）"}), 400
+
+        db = get_db()
+        rows = db.execute(
+            """SELECT ticker, category, current_price, ma_200, ma_300, ma_365, ma_400, ma_500,
+                      premium_pct_ma200, premium_pct_ma300, premium_pct_ma365,
+                      premium_pct_ma400, premium_pct_ma500, data_points
+               FROM asset_premium
+               WHERE snapshot_at = ?
+               ORDER BY category, ticker""",
+            (ts,),
+        ).fetchall()
+
+        asset_meta = _premium_asset_metadata()
+        country_filter = _premium_country_filter()
+
+        items = []
+        for r in rows:
+            d = dict(r)
+            d["country"] = _premium_asset_country(asset_meta, d.get("ticker"), d.get("category"))
+            if country_filter and d["country"] != country_filter:
+                continue
+            d["name_zh"] = get_ticker_name_zh(d.get("ticker"))
+            for k in ("current_price", "ma_200", "ma_300", "ma_365", "ma_400", "ma_500"):
+                if d.get(k) is not None:
+                    d[k] = round(d[k], 4)
+            for k in ("premium_pct_ma200", "premium_pct_ma300", "premium_pct_ma365", "premium_pct_ma400", "premium_pct_ma500"):
+                if d.get(k) is not None:
+                    d[k] = round(d[k], 2)
+            d["effective_premium_pct"] = _effective_premium(d)
+            if d["effective_premium_pct"] is not None:
+                d["effective_premium_pct"] = round(d["effective_premium_pct"], 2)
+            items.append(d)
+
+        return jsonify({
+            "ok": True,
+            "snapshot_at": ts,
+            "snapshot_at_iso": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)),
+            "count": len(items),
+            "items": items,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/premium/available_snapshots")
+def api_premium_available_snapshots():
+    """返回所有可用的 snapshot_at（去重，按时间倒序）。
+    用于前端"时光机"日期选择器。
+    """
+    try:
+        limit = int(request.args.get("limit", 30))
+        limit = max(1, min(limit, 200))
+        db = get_db()
+        rows = db.execute(
+            """SELECT snapshot_at, COUNT(*) AS ticker_count
+               FROM asset_premium
+               GROUP BY snapshot_at
+               ORDER BY snapshot_at DESC
+               LIMIT ?""",
+            (limit,),
+        ).fetchall()
+        items = []
+        for r in rows:
+            d = dict(r)
+            d["snapshot_at_iso"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(d["snapshot_at"]))
+            items.append(d)
+        return jsonify({"ok": True, "count": len(items), "snapshots": items})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/premium/events/<ticker>")
+def api_premium_events(ticker):
+    """某 ticker 最近 N 天的事件标签（解释为什么高估/低估）。
+    ?days=7 默认。
+    """
+    try:
+        from core.ticker_mapping import tv_to_yfinance
+        from pipeline.news_event_tagger import get_events_for_ticker
+        yf_ticker = tv_to_yfinance(ticker) or ticker
+        days = int(request.args.get("days", 7))
+        days = max(1, min(days, 90))
+        events = asyncio.run(get_events_for_ticker(yf_ticker, days=days))
+        return jsonify({"ok": True, "ticker": yf_ticker, "days": days, "count": len(events), "events": events})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 

@@ -3,14 +3,14 @@
 
 # TradingView News Monitor
 
-> 实时抓取 TradingView 双语新闻，SQLite 落库，终端彩色展示 + Web 看板 + 数据分析页 + 事件关系图 + 3D 图谱 + **AI 双体系洞察（周期 + 全局叙事）**。
+> 实时抓取 TradingView 双语新闻，SQLite 落库，终端彩色展示 + Web 看板 + 数据分析页 + 事件关系图 + 3D 图谱 + **550 个标的资产溢价监控** + **AI 双体系洞察（周期 + 全局叙事）**。
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
 ![Status](https://img.shields.io/badge/status-active-brightgreen)
 ![DB](https://img.shields.io/badge/SQLite-local-003B57)
 ![Data](https://img.shields.io/badge/data-local--only-blue)
 ![AI](https://img.shields.io/badge/AI-MiniMax--M3-cc785c)
-![Version](https://img.shields.io/badge/version-v1.1.0-blue)
+![Version](https://img.shields.io/badge/version-v1.2.3-blue)
 
 ---
 
@@ -79,7 +79,7 @@
 | 💾 **本地优先** | SQLite 存储，无云端依赖；数据完全在你自己的机器上 |
 | 🔐 **登录态可选** | `data/cookies.txt` 有内容时启用 Cookie 模式；空白时自动匿名降级 |
 
-### Web 看板（10 个页面，统一暗色 Kraken 风格）
+### Web 看板（11 个页面，统一暗色 Kraken 风格）
 
 | 页面 | 功能 |
 |------|------|
@@ -88,11 +88,21 @@
 | 🕒 `/timeline` | **AI 洞察页**（4 周期 tab + 全局叙事 + 跨事件关联网络） |
 | 🕸️ `/graph` | 关系图谱（事件/市场/标的） |
 | 🌀 `/graph3d` | 3D 图谱（1404 节点 / 723 边） |
-| 🤖 `/trade` | **AI 自主交易**（5 角色闭环，v1.2.0 新增） |
+| 🤖 `/trade` | **AI 自主交易**（5 角色闭环，v1.2.0+） |
 | 🛠️ `/system` | 系统总览 + **AI 配置 + 多周期洞察状态** |
 | 💾 `/backup` | 数据备份 & 恢复（手动管理，**永不自动删除**） |
 | ⚙️ `/config/backfill` | 回填参数 + **AI 洞察配置（只读）** |
 | 📜 `/history` | **AI 洞察历史时间线**（4 周期筛选 + 连续性对比） |
+| 📈 `/premium` | 资产溢价监控（550 个标的、国家筛选、200/300/365/400/500 天窗口） |
+
+### 📈 资产溢价监控（v1.2.3）
+
+`/premium` 维护 550 个当前监控标的，覆盖股票指数/ETF、中国与国家/区域 ETF、主权债券、信用债、REIT、商品、贵金属、能源、工业金属、外汇、加密现货、加密 ETP 与波动率等 16 个类别。
+
+- 对比当前价格与 200/300/365/400/500 天窗口均值。
+- 国家筛选只作用于当前监控资产；目前中国筛选为 58 个，并联动统计卡片、热图和明细表。
+- 明细表显示中文名称、Ticker、当前价、五个历史基线、有效溢价率和数据质量，并支持全部资产/核心资产视图。
+- 回填支持 yfinance、AKShare、Binance、Yahoo Chart 与 FRED 回退源；不虚构价格。已退市或无法取得长期历史的标的替换为同类别有效标的，旧历史行保留用于审计。
 
 ### 🧠 AI 洞察双体系（v1.1.0 新增）
 
@@ -205,6 +215,10 @@ chmod +x tvnews.sh
 ./tvnews.sh status
 ./tvnews.sh stop
 ./tvnews.sh restart
+
+# 检查并回填缺失的资产溢价数据
+python3 -m scripts.backfill_missing_premium --dry-run
+python3 -m scripts.backfill_missing_premium
 ```
 
 启动后浏览器打开：
@@ -220,6 +234,7 @@ chmod +x tvnews.sh
 | http://localhost:5888/backup | 数据备份 & 恢复（手动管理） |
 | http://localhost:5888/config/backfill | 回填参数 + AI 洞察配置 |
 | http://localhost:5888/history | **AI 洞察历史时间线** |
+| http://localhost:5888/premium | 资产溢价监控（550 个标的、国家筛选、200/300/365/400/500 天窗口） |
 
 ### 历史数据回填（首次运行后）
 

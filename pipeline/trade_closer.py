@@ -28,8 +28,19 @@ logger = logging.getLogger(__name__)
 # ── 强制平仓条件 ──────────────────────────────────────────
 
 HORIZON_DAYS = {"daily": 1, "3day": 3, "weekly": 7, "monthly": 30}
-PROFIT_LOCK_PCT = 20.0      # 浮盈 > 20% → 触发 close
-STOP_LOSS_PCT = -10.0       # 浮亏 < -10% → 触发 close
+# 注意: 浮盈/止损阈值已改为 horizon-aware (v1.2.2+), 见 config.settings.PROFIT_LOCK_BY_HORIZON / STOP_LOSS_BY_HORIZON
+
+
+def _horizon_thresholds(horizon: str) -> tuple[float, float]:
+    """Returns (profit_lock_pct, stop_loss_pct) for the given horizon.
+    Falls back to (20.0, -10.0) for unknown horizon.
+    """
+    from config import settings
+    profit_map = getattr(settings, "PROFIT_LOCK_BY_HORIZON", {}) or {}
+    loss_map = getattr(settings, "STOP_LOSS_BY_HORIZON", {}) or {}
+    profit_lock = float(profit_map.get(horizon, 20.0))
+    stop_loss = float(loss_map.get(horizon, -10.0))
+    return profit_lock, stop_loss
 
 
 def _now_date() -> str:
@@ -55,17 +66,18 @@ def _unrealized_pnl_pct(direction: str, entry_price: float, current_price: float
 
 
 def _should_force_close(position: dict, current_price: float) -> tuple[bool, str]:
-    """硬条件: 不需要 AI 决定，直接 close"""
+    """硬条件: 不需要 AI 决定，直接 close (v1.2.2+: horizon-aware)"""
     horizon = position.get("horizon") or "daily"
     days = _days_held(position["entry_date"])
     if days >= HORIZON_DAYS.get(horizon, 1):
         return True, f"持仓 {days}d ≥ horizon={horizon} ({HORIZON_DAYS.get(horizon, 1)}d)"
 
+    profit_lock, stop_loss = _horizon_thresholds(horizon)
     pnl_pct = _unrealized_pnl_pct(position["direction"], position["entry_price"], current_price)
-    if pnl_pct >= PROFIT_LOCK_PCT:
-        return True, f"浮盈 {pnl_pct:.1f}% ≥ {PROFIT_LOCK_PCT}%，锁利"
-    if pnl_pct <= STOP_LOSS_PCT:
-        return True, f"浮亏 {pnl_pct:.1f}% ≤ {STOP_LOSS_PCT}%，止损"
+    if pnl_pct >= profit_lock:
+        return True, f"浮盈 {pnl_pct:.1f}% ≥ {profit_lock}%（{horizon}锁利），锁利"
+    if pnl_pct <= stop_loss:
+        return True, f"浮亏 {pnl_pct:.1f}% ≤ {stop_loss}%（{horizon}止损），止损"
 
     return False, ""
 

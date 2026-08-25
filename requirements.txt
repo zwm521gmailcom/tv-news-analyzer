@@ -5,3 +5,5 @@ rich>=13.0.0
 python-dotenv==1.0.0
 flask>=3.0.0
 yfinance>=1.5.0  # AI 自主交易代理 (v1.2) — daily close prices
+akshare>=1.18.0  # A股/ETF历史行情回退源（溢价缺失资产回填）
+httpx>=0.27.0    # MiniMax/global narrative async HTTP client

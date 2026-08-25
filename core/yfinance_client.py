@@ -1,84 +1,57 @@
 """
-YFinance client wrapper for AI 自主交易代理.
+YFinance client wrapper for AI 自主交易代理 (v1.2.x).
 
-Fetches daily close prices with a 5-minute in-process cache.
-Graceful fallback: if yfinance raises, returns None and caller handles.
+Thin compatibility shim around :mod:`core.price_client`, which now multiplexes
+yfinance + Binance public REST. All routing / caching / fallback lives in
+``core.price_client``; this module keeps the legacy public symbols
+(``get_close``, ``_key``, ``_cache``, ``clear_cache``) so existing imports
+and tests keep working unchanged.
+
+Cache note: ``_cache`` / ``_lock`` here are aliased to the price-client cache,
+so legacy callers (and ``tests/test_trade.py``'s ``YFinanceCacheTest``) share
+the same in-process cache as the new multi-source client.
 """
 from __future__ import annotations
 
 import logging
-import threading
-import time
-from datetime import datetime, timedelta
-from typing import Optional
+
+from core import price_client
 
 logger = logging.getLogger(__name__)
 
-# 5 minute cache TTL (seconds)
-_CACHE_TTL_SECS = 5 * 60
-
-# Lock for cache mutation (yfinance calls can run in thread pool)
-_lock = threading.Lock()
-_cache: dict[str, tuple[float, float]] = {}  # key -> (close_price, cached_at_ts)
+# Re-export the unified cache so legacy code (and tests) that touch
+# ``core.yfinance_client._cache`` see the same dict the new client mutates.
+_cache = price_client._cache
+_lock = price_client._lock
 
 
 def _key(ticker: str, date_str: str) -> str:
+    """
+    Legacy 2-arg cache key (kept for backward compatibility with
+    ``tests/test_trade.py::YFinanceCacheTest``).
+
+    The new :func:`core.price_client._key` adds a source suffix; this version
+    stays unchanged for the existing assertions:
+        ``_key("BTC-USD", "2026-08-24") == "BTC-USD|2026-08-24"``.
+    """
     return f"{ticker}|{date_str}"
 
 
-def get_close(ticker: str, date_str: Optional[str] = None) -> Optional[float]:
+def get_close(ticker: str, date_str=None) -> "float | None":
     """
-    Get daily close price for `ticker` on `date_str` (YYYY-MM-DD).
-    If `date_str` is None, use the most recent trading day <= today.
+    Daily close via the multi-source :mod:`core.price_client`.
 
-    Returns None on failure (ticker invalid, network down, etc.).
-
-    Cached for 5 minutes per (ticker, date).
+    Behavior is identical to the original implementation: returns the daily
+    close for ``ticker`` on ``date_str`` (default = today, Asia/Shanghai),
+    falling back to the most recent trading day for future / weekend dates.
+    Returns ``None`` on any failure (invalid ticker, network down, etc.).
     """
-    if not ticker:
-        return None
-
-    # Resolve date_str: default to today (Asia/Shanghai)
-    if not date_str:
-        date_str = datetime.now().strftime("%Y-%m-%d")
-
-    k = _key(ticker, date_str)
-    now = time.time()
-
-    # Cache check
-    with _lock:
-        cached = _cache.get(k)
-        if cached and (now - cached[1]) < _CACHE_TTL_SECS:
-            return cached[0]
-
-    # Fetch from yfinance
-    try:
-        import yfinance as yf  # lazy import: avoid hard dep at module load
-
-        t = yf.Ticker(ticker)
-        # Try history first; fallback to fast_info
-        end_date = (datetime.strptime(date_str, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
-        hist = t.history(start=date_str, end=end_date, auto_adjust=False)
-        if hist is not None and not hist.empty:
-            price = float(hist["Close"].iloc[-1])
-        else:
-            # Maybe date is in the future or weekend — fall back to latest
-            hist = t.history(period="5d", auto_adjust=False)
-            if hist is None or hist.empty:
-                logger.warning("yfinance: no data for %s (date=%s)", ticker, date_str)
-                return None
-            price = float(hist["Close"].iloc[-1])
-    except Exception as e:
-        logger.warning("yfinance fetch failed for %s: %s", ticker, e)
-        return None
-
-    # Update cache
-    with _lock:
-        _cache[k] = (price, now)
-    return price
+    return price_client.get_close(ticker, date_str)
 
 
 def clear_cache() -> None:
-    """For tests. Clears in-process cache."""
-    with _lock:
-        _cache.clear()
+    """For tests. Clears the shared in-process cache."""
+    price_client.clear_cache()
+
+
+__all__ = ["get_close", "_key", "_cache", "clear_cache"]

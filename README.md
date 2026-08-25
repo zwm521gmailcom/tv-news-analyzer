@@ -3,14 +3,14 @@
 
 # TradingView News Monitor
 
-> Real-time TradingView bilingual news scraper with SQLite storage, rich terminal UI, web dashboard, analytics page, relationship graphs, 3D graph, and a **dual-system AI insight engine** (period insights + global narrative).
+> Real-time TradingView bilingual news scraper with SQLite storage, rich terminal UI, web dashboard, analytics page, relationship graphs, 3D graph, **550-asset premium monitoring**, and a **dual-system AI insight engine** (period insights + global narrative).
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
 ![Status](https://img.shields.io/badge/status-active-brightgreen)
 ![DB](https://img.shields.io/badge/SQLite-local-003B57)
 ![Data](https://img.shields.io/badge/data-local--only-blue)
 ![AI](https://img.shields.io/badge/AI-MiniMax--M3-cc785c)
-![Version](https://img.shields.io/badge/version-v1.1.1-blue)
+![Version](https://img.shields.io/badge/version-v1.2.3-blue)
 
 ---
 
@@ -77,7 +77,7 @@
 | 💾 **Local-first** | SQLite storage, no cloud dependency; all data lives on your machine |
 | 🔐 **Optional authentication** | Cookie mode enabled when `data/cookies.txt` has content; auto-degrades to anonymous when empty |
 
-### Web Dashboard (10 pages, unified dark Kraken style)
+### Web Dashboard (11 pages, unified dark Kraken style)
 
 | Page | Function |
 |------|------|
@@ -91,6 +91,16 @@
 | 💾 `/backup` | Data backup & restore (manual, **never auto-deleted**) |
 | ⚙️ `/config/backfill` | Backfill parameters + **AI insight config (read-only)** |
 | 📜 `/history` | **AI insight history timeline** (4-period filter + continuity comparison) |
+| 📈 `/premium` | Asset premium monitor (550 assets, country filters, 200/300/365/400/500-day windows) |
+
+### 📈 Asset Premium Monitoring (v1.2.3)
+
+`/premium` tracks a 550-asset universe across 16 categories including stock indices/ETFs, China and country ETFs, sovereign and credit bonds, REITs, commodities, precious metals, energy, industrial metals, FX, crypto, crypto ETPs, and volatility.
+
+- Compares current prices with 200D / 300D / 365D / 400D / 500D calendar windows.
+- Country filters are scoped to the active monitored registry; selecting China currently shows 58 assets and keeps cards, statistics, heatmap, and detail rows in sync.
+- Shows Chinese display names, ticker, current price, all five baselines, effective premium, data quality, and active/core views.
+- Backfill uses yfinance, AKShare, Binance, Yahoo Chart, and FRED fallbacks. It does not invent prices; retired or unavailable products are replaced with live same-category peers while historical rows are retained for auditability.
 
 ### 🧠 AI Insights Dual System (v1.1.0+)
 
@@ -203,6 +213,10 @@ chmod +x tvnews.sh
 ./tvnews.sh status
 ./tvnews.sh stop
 ./tvnews.sh restart
+
+# Recheck and backfill missing premium rows
+python3 -m scripts.backfill_missing_premium --dry-run
+python3 -m scripts.backfill_missing_premium
 ```
 
 After starting, open in browser:
@@ -218,6 +232,7 @@ After starting, open in browser:
 | http://localhost:5888/backup | Data backup & restore (manual) |
 | http://localhost:5888/config/backfill | Backfill parameters + AI insight config |
 | http://localhost:5888/history | **AI insight history timeline** |
+| http://localhost:5888/premium | Asset premium monitor (550 assets, country filters, 200/300/365/400/500-day windows) |
 
 ### Historical Data Backfill (After First Run)
 

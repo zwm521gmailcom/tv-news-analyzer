@@ -72,3 +72,17 @@ MAX_POSITIONS: int = int(os.getenv("MAX_POSITIONS", "0"))                # 最�
 MAX_DAILY_LOSS: float = float(os.getenv("MAX_DAILY_LOSS", "-300"))     # 今日最大亏损 (USD, 负数) 熔断
 TRADE_REFLECTOR_HOUR: int = int(os.getenv("TRADE_REFLECTOR_HOUR", "23"))  # 每日 AI 自我反思时刻
 TRADE_REVIEW_INTERVAL_HOURS: int = int(os.getenv("TRADE_REVIEW_INTERVAL_HOURS", "6"))  # 持仓 Review 频率
+
+# horizon-aware 止盈/止损参数 (v1.2.2+)
+PROFIT_LOCK_BY_HORIZON: dict[str, float] = {
+    "daily":   float(os.getenv("PROFIT_LOCK_DAILY",   "15")),
+    "3day":    float(os.getenv("PROFIT_LOCK_3DAY",    "20")),
+    "weekly":  float(os.getenv("PROFIT_LOCK_WEEKLY",  "40")),
+    "monthly": float(os.getenv("PROFIT_LOCK_MONTHLY", "60")),
+}
+STOP_LOSS_BY_HORIZON: dict[str, float] = {
+    "daily":   float(os.getenv("STOP_LOSS_DAILY",   "-8")),
+    "3day":    float(os.getenv("STOP_LOSS_3DAY",    "-12")),
+    "weekly":  float(os.getenv("STOP_LOSS_WEEKLY",  "-15")),
+    "monthly": float(os.getenv("STOP_LOSS_MONTHLY", "-25")),
+}
