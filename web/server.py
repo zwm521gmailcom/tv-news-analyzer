@@ -51,6 +51,12 @@ def get_db():
     return db
 
 
+@app.route("/favicon.ico")
+def favicon():
+    # Prevent every page load from producing a misleading 404 in the console.
+    return "", 204
+
+
 # ── API: Stats ────────────────────────────────────────────
 
 @app.route("/api/stats")
@@ -485,7 +491,7 @@ def api_analytics_period():
     db = get_db()
     try:
         rows = db.execute(
-            f"""SELECT strftime('{fmt}', datetime(published,'unixepoch')) AS period,
+            f"""SELECT strftime('{fmt}', datetime(published,'unixepoch','+8 hours')) AS period,
                        COUNT(*) AS total,
                        SUM(CASE WHEN lang='en'      THEN 1 ELSE 0 END) AS en,
                        SUM(CASE WHEN lang='zh-Hans' THEN 1 ELSE 0 END) AS zh,
@@ -513,6 +519,8 @@ def api_analytics_period():
         "type":    ptype,
         "limit":   limit,
         "count":   len(periods),
+        "scope":   "all_history",
+        "timezone": "Asia/Shanghai",
         "periods": periods,
     })
 
@@ -520,39 +528,68 @@ def api_analytics_period():
 @app.route("/api/analytics")
 def api_analytics():
     hours = int(request.args.get("hours", 24))
-    since = int(time.time()) - hours * 3600
+    now = int(time.time())
+    since = now - hours * 3600
+    previous_since = since - hours * 3600
     db = get_db()
     try:
         market_dist = db.execute(
-            "SELECT market, COUNT(*) n FROM raw_news WHERE published>=? GROUP BY market ORDER BY n DESC", (since,)
+            "SELECT market, COUNT(*) n FROM raw_news WHERE published>=? AND published<? GROUP BY market ORDER BY n DESC", (since, now)
         ).fetchall()
         urgency_dist = db.execute(
-            "SELECT urgency, COUNT(*) n FROM raw_news WHERE published>=? GROUP BY urgency ORDER BY urgency", (since,)
+            "SELECT urgency, COUNT(*) n FROM raw_news WHERE published>=? AND published<? GROUP BY urgency ORDER BY urgency", (since, now)
         ).fetchall()
         top_sources = db.execute(
-            "SELECT provider, COUNT(*) n FROM raw_news WHERE published>=? GROUP BY provider ORDER BY n DESC LIMIT 15", (since,)
+            "SELECT provider, COUNT(*) n FROM raw_news WHERE published>=? AND published<? GROUP BY provider ORDER BY n DESC LIMIT 15", (since, now)
         ).fetchall()
         symbols_rows = db.execute(
-            "SELECT symbols FROM raw_news WHERE published>=? AND symbols!='[]'", (since,)
+            "SELECT symbols FROM raw_news WHERE published>=? AND published<? AND symbols!='[]'", (since, now)
         ).fetchall()
         hour_rows = db.execute(
-            """SELECT strftime('%H:00', datetime(published,'unixepoch','localtime')) as hour,
-                      COUNT(*) n FROM raw_news WHERE published>=?
-               GROUP BY hour ORDER BY hour""", (since,)
+            """SELECT strftime('%Y-%m-%d %H:00', datetime(published,'unixepoch','+8 hours')) as hour,
+                      COUNT(*) n FROM raw_news WHERE published>=? AND published<?
+               GROUP BY hour ORDER BY hour""", (since, now)
         ).fetchall()
         lang_dist = db.execute(
-            "SELECT lang, COUNT(*) n FROM raw_news WHERE published>=? GROUP BY lang", (since,)
+            "SELECT lang, COUNT(*) n FROM raw_news WHERE published>=? AND published<? GROUP BY lang", (since, now)
         ).fetchall()
         flash_count = db.execute(
-            "SELECT COUNT(*) FROM raw_news WHERE published>=? AND is_flash=1", (since,)
+            "SELECT COUNT(*) FROM raw_news WHERE published>=? AND published<? AND is_flash=1", (since, now)
         ).fetchone()[0]
         cross = db.execute(
-            "SELECT market, lang, COUNT(*) n FROM raw_news WHERE published>=? GROUP BY market,lang", (since,)
+            "SELECT market, lang, COUNT(*) n FROM raw_news WHERE published>=? AND published<? GROUP BY market,lang", (since, now)
         ).fetchall()
         day_rows = db.execute(
-            """SELECT strftime('%m-%d', datetime(published,'unixepoch','localtime')) as day,
-                      COUNT(*) n FROM raw_news WHERE published>=?
-               GROUP BY day ORDER BY day""", (since,)
+            """SELECT strftime('%m-%d', datetime(published,'unixepoch','+8 hours')) as day,
+                      COUNT(*) n FROM raw_news WHERE published>=? AND published<?
+               GROUP BY day ORDER BY day""", (since, now)
+        ).fetchall()
+        current_metrics = db.execute(
+            """SELECT COUNT(*) AS total,
+                      MAX(published) AS data_as_of,
+                      COUNT(DISTINCT strftime('%Y-%m-%d %H:00',
+                                             datetime(published,'unixepoch','+8 hours'))) AS coverage_hours,
+                      SUM(CASE WHEN urgency=3 THEN 1 ELSE 0 END) AS high_count
+               FROM raw_news
+               WHERE published>=? AND published<?""",
+            (since, now),
+        ).fetchone()
+        previous_metrics = db.execute(
+            """SELECT COUNT(*) AS total,
+                      SUM(CASE WHEN urgency=3 THEN 1 ELSE 0 END) AS high_count
+               FROM raw_news
+               WHERE published>=? AND published<?""",
+            (previous_since, since),
+        ).fetchone()
+        market_hour_rows = db.execute(
+            """SELECT strftime('%Y-%m-%d %H:00',
+                               datetime(published,'unixepoch','+8 hours')) AS hour,
+                      market, COUNT(*) AS n
+               FROM raw_news
+               WHERE published>=? AND published<?
+               GROUP BY hour, market
+               ORDER BY hour, market""",
+            (since, now),
         ).fetchall()
     finally:
         db.close()
@@ -566,6 +603,18 @@ def api_analytics():
     for r in cross:
         cross_map.setdefault(r["market"], {})[r["lang"]] = r["n"]
 
+    total = int(current_metrics["total"] or 0)
+    # Hour buckets can straddle both edges of an exact rolling window.  Keep
+    # the displayed coverage bounded by the selected window so `25 / 24`
+    # cannot imply that the data covers more time than was requested.
+    coverage_hours = min(int(current_metrics["coverage_hours"] or 0), hours)
+    high_count = int(current_metrics["high_count"] or 0)
+    previous_total = int(previous_metrics["total"] or 0)
+    previous_high_count = int(previous_metrics["high_count"] or 0)
+    previous_high_rate = (
+        previous_high_count / previous_total if previous_total else None
+    )
+
     return jsonify({
         "market_dist":  [{"market": r["market"], "n": r["n"]} for r in market_dist],
         "urgency_dist": [{"urgency": r["urgency"], "n": r["n"]} for r in urgency_dist],
@@ -576,6 +625,26 @@ def api_analytics():
         "lang_dist":    [{"lang": r["lang"], "n": r["n"]} for r in lang_dist],
         "market_lang":  cross_map,
         "flash_count":  flash_count,
+        "window": {
+            "hours": hours,
+            "start": since,
+            "end": now,
+            "timezone": "Asia/Shanghai",
+        },
+        "data_as_of": current_metrics["data_as_of"],
+        "total": total,
+        "coverage_hours": coverage_hours,
+        "avg_per_hour": total / coverage_hours if coverage_hours else 0.0,
+        "high_urgency_rate": high_count / total if total else 0.0,
+        "previous_total": previous_total if previous_total else None,
+        "previous_high_urgency_rate": previous_high_rate,
+        "market_hour_series": [
+            {"hour": r["hour"], "market": r["market"], "n": r["n"]}
+            for r in market_hour_rows
+        ],
+        "top_source_share": (
+            top_sources[0]["n"] / total if total and top_sources else 0.0
+        ),
     })
 
 
