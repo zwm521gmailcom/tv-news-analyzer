@@ -222,6 +222,8 @@ bash tvnews.sh start
 open http://localhost:5888/
 ```
 
+在 macOS 上，启动脚本会先尝试使用持久化的 `launchd` 服务，并验证两个进程是否真的运行。如果系统拒绝 launchd 拉起任务，会自动切换到脱离终端的 `screen` 会话，确保 Web 服务不会在启动命令结束后消失。使用 `bash tvnews.sh status` 可查看真实服务状态。
+
 > `scripts/init.sh` 是**幂等**的——重复运行不会删任何数据。已存在的 DB / 表 / 行全部保留。详见 `bash scripts/init.sh --help`。
 
 ### 手动步骤

@@ -220,6 +220,8 @@ bash tvnews.sh start
 open http://localhost:5888/
 ```
 
+On macOS, the startup script first tries a persistent `launchd` service and verifies that both processes are actually active. If the system refuses to spawn the job, it automatically falls back to detached `screen` sessions so the Web service remains available after the shell command exits. Use `bash tvnews.sh status` to check the real service state.
+
 > `scripts/init.sh` is **idempotent** — re-running won't delete any data. Existing DB/tables/rows are all preserved. See `bash scripts/init.sh --help` for details.
 
 ### Manual Steps

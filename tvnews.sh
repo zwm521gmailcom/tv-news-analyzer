@@ -8,13 +8,55 @@ NEWS_LOG="$LOG_DIR/news.log"
 WEB_LOG="$LOG_DIR/web.log"
 NEWS_PID="$LOG_DIR/news.pid"
 WEB_PID="$LOG_DIR/web.pid"
-PYTHON_BIN="${PYTHON_BIN:-python3}"
+PYTHON_BIN="${PYTHON_BIN:-}"
 STOP_TIMEOUT="${STOP_TIMEOUT:-20}"
+LAUNCHD_DOMAIN="gui/$(id -u)"
+LAUNCHD_TEMPLATE_DIR="$ROOT_DIR/scripts/launchd"
+LAUNCHD_DIR="${HOME}/Library/LaunchAgents"
+NEWS_LABEL="com.tvnews.analyzer.news"
+WEB_LABEL="com.tvnews.analyzer.web"
+NEWS_PLIST="$LAUNCHD_DIR/$NEWS_LABEL.plist"
+WEB_PLIST="$LAUNCHD_DIR/$WEB_LABEL.plist"
+NEWS_SCREEN_SESSION="tvnews-analyzer-news"
+WEB_SCREEN_SESSION="tvnews-analyzer-web"
 
 mkdir -p "$LOG_DIR"
 
 log() {
   printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
+}
+
+resolve_python_bin() {
+  python_supported() {
+    [[ -x "$1" ]] && "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1
+  }
+
+  if [[ -n "$PYTHON_BIN" ]]; then
+    if [[ "$PYTHON_BIN" != */* ]]; then
+      PYTHON_BIN="$(command -v "$PYTHON_BIN" || true)"
+    fi
+    if [[ -n "$PYTHON_BIN" ]] && python_supported "$PYTHON_BIN"; then
+      return 0
+    fi
+    log "Configured Python is missing or older than 3.10: ${PYTHON_BIN:-unset}"
+    PYTHON_BIN=""
+  fi
+
+  local candidate
+  local candidates=(
+    "/opt/homebrew/bin/python3"
+    "/usr/local/bin/python3"
+    "$(command -v python3 || true)"
+  )
+  for candidate in "${candidates[@]}"; do
+    if python_supported "$candidate"; then
+      PYTHON_BIN="$candidate"
+      return 0
+    fi
+  done
+
+  log "Cannot find Python 3.10+ executable"
+  return 1
 }
 
 read_pid() {
@@ -123,21 +165,227 @@ status_service() {
   fi
 }
 
-start_all() {
+launchd_available() {
+  [[ "$(uname -s)" == "Darwin" ]] && command -v launchctl >/dev/null 2>&1
+}
+
+screen_available() {
+  command -v screen >/dev/null 2>&1
+}
+
+launchd_installed() {
+  launchd_available && [[ -f "$NEWS_PLIST" || -f "$WEB_PLIST" ]]
+}
+
+launchd_job_loaded() {
+  local label="$1"
+  launchctl print "$LAUNCHD_DOMAIN/$label" >/dev/null 2>&1
+}
+
+launchd_job_pid() {
+  local label="$1"
+  launchctl print "$LAUNCHD_DOMAIN/$label" 2>/dev/null \
+    | awk '/pid =/ { print $3; exit }'
+}
+
+render_launchd_plist() {
+  local template="$1"
+  local destination="$2"
+  local python_path="$PYTHON_BIN"
+
+  if [[ "$python_path" != */* ]]; then
+    python_path="$(command -v "$python_path" || true)"
+  fi
+  if [[ -z "$python_path" ]]; then
+    log "Cannot resolve Python executable: $PYTHON_BIN"
+    return 1
+  fi
+
+  sed \
+    -e "s|__ROOT_DIR__|$ROOT_DIR|g" \
+    -e "s|__PYTHON_BIN__|$python_path|g" \
+    "$template" > "$destination"
+}
+
+load_launchd_service() {
+  local name="$1"
+  local label="$2"
+  local template="$3"
+  local plist="$4"
+
+  mkdir -p "$LAUNCHD_DIR"
+  render_launchd_plist "$template" "$plist"
+  launchctl bootout "$LAUNCHD_DOMAIN/$label" >/dev/null 2>&1 || true
+  launchctl bootstrap "$LAUNCHD_DOMAIN" "$plist"
+  log "$name installed under launchd (label $label)"
+}
+
+install_launchd() {
+  if ! launchd_available; then
+    log "launchd is unavailable; using local process mode"
+    return 1
+  fi
+
+  load_launchd_service "News" "$NEWS_LABEL" \
+    "$LAUNCHD_TEMPLATE_DIR/$NEWS_LABEL.plist" "$NEWS_PLIST"
+  load_launchd_service "Web" "$WEB_LABEL" \
+    "$LAUNCHD_TEMPLATE_DIR/$WEB_LABEL.plist" "$WEB_PLIST"
+}
+
+stop_launchd_service() {
+  local name="$1"
+  local label="$2"
+  if launchd_job_loaded "$label"; then
+    launchctl bootout "$LAUNCHD_DOMAIN/$label"
+    log "$name stopped (launchd job unloaded)"
+  else
+    log "$name not running"
+  fi
+}
+
+status_launchd_service() {
+  local name="$1"
+  local label="$2"
+  if launchd_job_loaded "$label"; then
+    local pid
+    pid="$(launchd_job_pid "$label")"
+    if [[ -n "$pid" ]]; then
+      log "$name running under launchd (pid $pid)"
+    else
+      log "$name launchd job loaded but process is not running"
+    fi
+  else
+    log "$name stopped"
+  fi
+}
+
+screen_session_exists() {
+  local session="$1"
+  local sessions
+  screen_available || return 1
+  sessions="$(screen -ls 2>/dev/null || true)"
+  [[ "$sessions" == *".${session}"* ]]
+}
+
+start_screen_service() {
+  local name="$1"
+  local session="$2"
+  local log_file="$3"
+  local script="$4"
+
+  if screen_session_exists "$session"; then
+    log "$name already running in screen (session $session)"
+    return 0
+  fi
+
+  screen -dmS "$session" /bin/bash -lc \
+    "cd \"$ROOT_DIR\" && exec \"$PYTHON_BIN\" -u \"$script\" >> \"$log_file\" 2>&1"
+  sleep 1
+  if screen_session_exists "$session"; then
+    log "$name started in screen (session $session)"
+    return 0
+  fi
+
+  log "$name failed to start in screen. Check $log_file"
+  tail -n 20 "$log_file" 2>/dev/null || true
+  return 1
+}
+
+stop_screen_service() {
+  local name="$1"
+  local session="$2"
+  if screen_session_exists "$session"; then
+    screen -S "$session" -X quit >/dev/null 2>&1 || true
+    log "$name stopped (screen session closed)"
+  fi
+}
+
+status_screen_service() {
+  local name="$1"
+  local session="$2"
+  if screen_session_exists "$session"; then
+    log "$name running in screen (session $session)"
+  else
+    log "$name stopped"
+  fi
+}
+
+launchd_services_active() {
+  local attempts=0
+  while [[ "$attempts" -lt 5 ]]; do
+    if [[ -n "$(launchd_job_pid "$NEWS_LABEL")" ]] && \
+       [[ -n "$(launchd_job_pid "$WEB_LABEL")" ]]; then
+      return 0
+    fi
+    sleep 1
+    attempts=$((attempts + 1))
+  done
+  return 1
+}
+
+start_screen_all() {
+  local failed=0
+  start_screen_service "News" "$NEWS_SCREEN_SESSION" "$NEWS_LOG" "$ROOT_DIR/run.py" || failed=1
+  start_screen_service "Web" "$WEB_SCREEN_SESSION" "$WEB_LOG" "$ROOT_DIR/web/server.py" || failed=1
+  return "$failed"
+}
+
+start_persistent() {
+  resolve_python_bin || return 1
+  if launchd_available; then
+    install_launchd
+    if launchd_services_active; then
+      log "News and Web are active under launchd"
+      return 0
+    fi
+
+    log "launchd jobs loaded but could not start; falling back to screen"
+    stop_launchd_service "Web" "$WEB_LABEL"
+    stop_launchd_service "News" "$NEWS_LABEL"
+  fi
+
+  if screen_available; then
+    start_screen_all
+    return $?
+  fi
+
+  log "No persistent process manager available; using local process mode"
   local failed=0
   start_service "News" "$NEWS_PID" "$NEWS_LOG" "$PYTHON_BIN" -u run.py || failed=1
   start_service "Web" "$WEB_PID" "$WEB_LOG" "$PYTHON_BIN" -u web/server.py || failed=1
   return "$failed"
 }
 
+start_all() {
+  start_persistent
+}
+
 stop_all() {
+  if launchd_available; then
+    stop_launchd_service "Web" "$WEB_LABEL"
+    stop_launchd_service "News" "$NEWS_LABEL"
+  fi
+  stop_screen_service "Web" "$WEB_SCREEN_SESSION"
+  stop_screen_service "News" "$NEWS_SCREEN_SESSION"
   stop_service "Web" "$WEB_PID"
   stop_service "News" "$NEWS_PID"
 }
 
 status_all() {
-  status_service "News" "$NEWS_PID"
-  status_service "Web" "$WEB_PID"
+  if launchd_job_loaded "$NEWS_LABEL"; then
+    status_launchd_service "News" "$NEWS_LABEL"
+  elif screen_session_exists "$NEWS_SCREEN_SESSION"; then
+    status_screen_service "News" "$NEWS_SCREEN_SESSION"
+  else
+    status_service "News" "$NEWS_PID"
+  fi
+  if launchd_job_loaded "$WEB_LABEL"; then
+    status_launchd_service "Web" "$WEB_LABEL"
+  elif screen_session_exists "$WEB_SCREEN_SESSION"; then
+    status_screen_service "Web" "$WEB_SCREEN_SESSION"
+  else
+    status_service "Web" "$WEB_PID"
+  fi
 }
 
 usage() {
@@ -149,6 +397,7 @@ Commands:
   stop     Stop news downloader and web server
   status   Show current service status
   restart  Stop and then start both services
+  install  Install persistent macOS launchd services and start them
 
 If no command is given, start is used.
 EOF
@@ -160,6 +409,9 @@ main() {
   case "$cmd" in
     start)
       start_all
+      ;;
+    install)
+      start_persistent
       ;;
     stop)
       stop_all
