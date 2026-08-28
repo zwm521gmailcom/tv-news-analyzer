@@ -6,12 +6,23 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 class TradeSafetyRegressionTest(unittest.TestCase):
+    def test_trade_date_does_not_double_apply_utc_offset(self):
+        """Asia/Shanghai 主机在下午也不能被再次加 8 小时推进到次日。"""
+        from core.time_utils import today_shanghai
+
+        shanghai = timezone(timedelta(hours=8))
+        before_boundary = datetime(2026, 8, 28, 15, 59, tzinfo=shanghai).timestamp()
+        after_boundary = datetime(2026, 8, 28, 16, 1, tzinfo=shanghai).timestamp()
+        self.assertEqual(today_shanghai(before_boundary), "2026-08-28")
+        self.assertEqual(today_shanghai(after_boundary), "2026-08-28")
+
     def test_missing_risk_tables_denies_recommendation(self):
         from config import settings
         from core import risk_guard
@@ -75,6 +86,14 @@ class TradeSafetyRegressionTest(unittest.TestCase):
         settings.DB_PATH = db_path
         try:
             asyncio.run(init_db())
+            with sqlite3.connect(db_path) as conn:
+                conn.execute(
+                    """INSERT INTO trade_positions
+                       (id, decision_id, ticker, direction, entry_price, entry_date,
+                        quantity_usd, current_status, created_at)
+                       VALUES (9, 100, 'ETH-USD', 'long', 2400, '2026-08-25', 100, 'open', 1)"""
+                )
+                conn.commit()
             payload = {
                 "recommendations": [],
                 "holdings_advice": [{
@@ -97,7 +116,7 @@ class TradeSafetyRegressionTest(unittest.TestCase):
     def test_executor_reads_quantity_from_pending_decision(self):
         from config import settings
         from db.database import init_db
-        from pipeline.trade_executor import _read_pending_recommendations
+        from pipeline import trade_executor
 
         fd, db_path = tempfile.mkstemp(suffix=".db")
         os.close(fd)
@@ -114,8 +133,109 @@ class TradeSafetyRegressionTest(unittest.TestCase):
                     ("2026-08-25", "ETH-USD", 0.58, "test", 58.0, 1),
                 )
                 conn.commit()
-            rows = asyncio.run(_read_pending_recommendations())
+            with patch.object(trade_executor, "_now_date", return_value="2026-08-25"):
+                rows = asyncio.run(trade_executor._read_pending_recommendations())
             self.assertEqual(rows[0]["quantity_usd"], 58.0)
+        finally:
+            settings.DB_PATH = old_path
+            os.remove(db_path)
+
+    def test_executor_reads_only_latest_same_day_recommendation(self):
+        """执行器不能把历史日期或同 ticker 的旧 pending 建成新持仓。"""
+        from config import settings
+        from db.database import init_db
+        from pipeline import trade_executor
+
+        fd, db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        old_path = settings.DB_PATH
+        settings.DB_PATH = db_path
+        try:
+            asyncio.run(init_db())
+            with sqlite3.connect(db_path) as conn:
+                conn.executemany(
+                    """INSERT INTO trade_decisions
+                       (decision_date, decision_type, ticker, direction, action,
+                        confidence, reasoning, status, created_at)
+                       VALUES (?, 'recommendation', ?, 'long', 'open', ?, ?, 'pending', ?)""",
+                    [
+                        ("2026-08-27", "OLD-USD", 0.99, "stale", 1),
+                        ("2026-08-28", "BTC-USD", 0.61, "old same-day", 2),
+                        ("2026-08-28", "BTC-USD", 0.82, "latest same-day", 3),
+                    ],
+                )
+                conn.commit()
+
+            with patch.object(trade_executor, "_now_date", return_value="2026-08-28"):
+                rows = asyncio.run(trade_executor._read_pending_recommendations())
+
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["ticker"], "BTC-USD")
+            self.assertEqual(rows[0]["reasoning"], "latest same-day")
+        finally:
+            settings.DB_PATH = old_path
+            os.remove(db_path)
+
+    def test_daily_cycle_passes_advisor_date_to_executor(self):
+        """同一轮 Advisor 产生的日期必须成为 Executor 的唯一执行范围。"""
+        from pipeline import trade_orchestrator
+
+        seen = []
+
+        async def fake_advisor(*, decision_date=None):
+            return {
+                "ok": True,
+                "wrote": 1,
+                "recommendations": [{"ticker": "BTC-USD"}],
+                "holdings_advice": [],
+            }
+
+        async def fake_executor(*, decision_date=None):
+            seen.append(decision_date)
+            return {"ok": True, "total": 1, "executed": 1, "skipped": 0, "failed": 0}
+
+        with patch.object(trade_orchestrator, "is_ai_paused", return_value=False), \
+             patch.object(trade_orchestrator.trade_advisor, "run_advisor", new=fake_advisor), \
+             patch.object(trade_orchestrator.trade_executor, "run_executor", new=fake_executor):
+            result = asyncio.run(
+                trade_orchestrator._run_daily_cycle_unlocked("2026-08-28")
+            )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(seen, ["2026-08-28"])
+
+    def test_advisor_supersedes_same_day_pending_recommendations(self):
+        """新一轮 Advisor 结果应使同日旧待执行开仓单失效，但不删除记录。"""
+        from config import settings
+        from db.database import init_db
+        from pipeline import trade_advisor
+
+        fd, db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        old_path = settings.DB_PATH
+        settings.DB_PATH = db_path
+        try:
+            asyncio.run(init_db())
+            with sqlite3.connect(db_path) as conn:
+                conn.execute(
+                    """INSERT INTO trade_decisions
+                       (decision_date, decision_type, ticker, direction, action,
+                        confidence, reasoning, status, created_at)
+                       VALUES ('2026-08-28', 'recommendation', 'BTC-USD', 'long', 'open',
+                               0.8, 'old', 'pending', 1)"""
+                )
+                conn.commit()
+
+            self.assertEqual(
+                asyncio.run(trade_advisor._supersede_pending_recommendations("2026-08-28")),
+                1,
+            )
+            with sqlite3.connect(db_path) as conn:
+                status, error = conn.execute(
+                    "SELECT status, execution_error FROM trade_decisions"
+                ).fetchone()
+            self.assertEqual(status, "cancelled")
+            self.assertEqual(error, "superseded_by_latest_advisor")
         finally:
             settings.DB_PATH = old_path
             os.remove(db_path)
@@ -236,7 +356,7 @@ class TradeSafetyRegressionTest(unittest.TestCase):
         self.assertEqual(result["error"], "price_unavailable")
         self.assertEqual(result["skipped_position_ids"], [41])
 
-    def test_closer_reports_ai_review_failure(self):
+    def test_closer_does_not_depend_on_ai_review(self):
         from pipeline import trade_closer
 
         position = {
@@ -252,13 +372,12 @@ class TradeSafetyRegressionTest(unittest.TestCase):
         with patch.object(trade_closer, "is_ai_paused", return_value=False), \
              patch.object(trade_closer, "_read_open_positions_with_horizon", new=AsyncMock(return_value=[position])), \
              patch.object(trade_closer, "get_close", return_value=2410.0), \
-             patch.object(trade_closer, "get_period_insight", new=AsyncMock(return_value={"ok": False})), \
              patch.object(trade_closer, "_ai_review", new=AsyncMock(return_value={} )):
             result = asyncio.run(trade_closer.run_review_cycle())
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["error"], "ai_review_failed")
+        self.assertTrue(result["ok"])
+        self.assertNotIn("error", result)
 
-    def test_hard_close_still_runs_when_ai_review_fails(self):
+    def test_hard_risk_close_still_runs_without_ai_review(self):
         from pipeline import trade_closer
 
         position = {
@@ -273,14 +392,11 @@ class TradeSafetyRegressionTest(unittest.TestCase):
         }
         with patch.object(trade_closer, "is_ai_paused", return_value=False), \
              patch.object(trade_closer, "_read_open_positions_with_horizon", new=AsyncMock(return_value=[position])), \
-             patch.object(trade_closer, "get_close", return_value=2410.0), \
-             patch.object(trade_closer, "get_period_insight", new=AsyncMock(return_value={"ok": False})), \
-             patch.object(trade_closer, "_ai_review", new=AsyncMock(return_value={})), \
+             patch.object(trade_closer, "get_close", return_value=2800.0), \
              patch.object(trade_closer, "_close_position", new=AsyncMock(return_value=43)), \
              patch.object(trade_closer, "summarize_position", new=AsyncMock(return_value={"ok": True})):
             result = asyncio.run(trade_closer.run_review_cycle())
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["error"], "ai_review_failed")
+        self.assertTrue(result["ok"])
         self.assertEqual(result["closed"], 1)
 
     def test_cycle_lock_rejects_second_runner(self):

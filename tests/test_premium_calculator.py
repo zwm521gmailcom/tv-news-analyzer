@@ -34,6 +34,138 @@ def _setup_temp_db():
     return path, old
 
 
+class KeyDateFallbackIntegrityTest(unittest.TestCase):
+    """Do not spend 55 requests retrying an A-share with no history source."""
+
+    def test_mainland_asset_with_empty_yfinance_batch_skips_daily_fallback(self):
+        from core import premium_calculator
+
+        with patch.object(
+            premium_calculator,
+            "_fetch_yfinance_history_for_horizons",
+            return_value={},
+        ), patch.object(
+            premium_calculator,
+            "fetch_windowed_ma",
+            side_effect=AssertionError("unavailable A-share must not retry 55 daily requests"),
+        ):
+            result = premium_calculator.fetch_key_dates_data(
+                "000300.SS", horizons=(200, 365, 500)
+            )
+
+        self.assertEqual(result, {200: None, 365: None, 500: None})
+
+    def test_unsupported_fx_with_empty_yfinance_batch_skips_daily_fallback(self):
+        from core import premium_calculator
+
+        with patch.object(
+            premium_calculator,
+            "_fetch_yfinance_history_for_horizons",
+            return_value={},
+        ), patch.object(
+            premium_calculator,
+            "fetch_windowed_ma",
+            side_effect=AssertionError("unsupported FX must not retry daily fallbacks"),
+        ):
+            result = premium_calculator.fetch_key_dates_data(
+                "USDCNH=X", horizons=(200, 365, 500)
+            )
+
+        self.assertEqual(result, {200: None, 365: None, 500: None})
+
+    def test_unsupported_volatility_index_with_empty_batch_skips_daily_fallback(self):
+        from core import premium_calculator
+
+        with patch.object(
+            premium_calculator,
+            "_fetch_yfinance_history_for_horizons",
+            return_value={},
+        ), patch.object(
+            premium_calculator,
+            "fetch_windowed_ma",
+            side_effect=AssertionError("unsupported volatility index must not retry daily fallbacks"),
+        ):
+            result = premium_calculator.fetch_key_dates_data(
+                "^VXD", horizons=(200, 365, 500)
+            )
+
+        self.assertEqual(result, {200: None, 365: None, 500: None})
+
+    def test_crypto_with_empty_yfinance_batch_skips_daily_fallback(self):
+        from core import premium_calculator
+
+        with patch.object(
+            premium_calculator,
+            "_fetch_yfinance_history_for_horizons",
+            return_value={},
+        ), patch.object(
+            premium_calculator,
+            "fetch_windowed_ma",
+            side_effect=AssertionError("crypto without historical data must not retry daily requests"),
+        ):
+            result = premium_calculator.fetch_key_dates_data(
+                "MNT-USD", horizons=(200, 365, 500)
+            )
+
+        self.assertEqual(result, {200: None, 365: None, 500: None})
+
+    def test_crypto_with_partial_yfinance_batch_does_not_retry_missing_horizons(self):
+        from core import premium_calculator
+
+        with patch.object(
+            premium_calculator,
+            "_fetch_yfinance_history_for_horizons",
+            return_value={200: [10.0, 11.0, 12.0, 13.0, 14.0], 365: [], 500: []},
+        ), patch.object(
+            premium_calculator,
+            "fetch_windowed_ma",
+            side_effect=AssertionError("missing crypto horizons must not retry daily requests"),
+        ):
+            result = premium_calculator.fetch_key_dates_data(
+                "BFUSD-USD", horizons=(200, 365, 500)
+            )
+
+        self.assertEqual(result, {200: 12.0, 365: None, 500: None})
+
+    def test_known_crypto_uses_binance_history_batch(self):
+        from core import premium_calculator
+
+        with patch.object(
+            premium_calculator,
+            "_fetch_yfinance_history_for_horizons",
+            side_effect=AssertionError("known crypto history must use Binance first"),
+        ), patch(
+            "core.price_client._should_use_binance",
+            return_value=True,
+        ), patch(
+            "core.price_client.fetch_binance_history_for_horizons",
+            return_value={200: [10.0, 11.0, 12.0, 13.0, 14.0], 365: [20.0] * 5, 500: [30.0] * 5},
+        ):
+            result = premium_calculator.fetch_key_dates_data(
+                "UNI-USD", horizons=(200, 365, 500)
+            )
+
+        self.assertEqual(result, {200: 12.0, 365: 20.0, 500: 30.0})
+
+    def test_crypto_etf_with_empty_batch_skips_daily_fallback(self):
+        from core import premium_calculator
+
+        with patch.object(
+            premium_calculator,
+            "_fetch_yfinance_history_for_horizons",
+            return_value={},
+        ), patch.object(
+            premium_calculator,
+            "fetch_windowed_ma",
+            side_effect=AssertionError("unavailable crypto ETF must not retry daily requests"),
+        ):
+            result = premium_calculator.fetch_key_dates_data(
+                "DEFI", horizons=(200, 365, 500), asset_category="crypto_etf"
+            )
+
+        self.assertEqual(result, {200: None, 365: None, 500: None})
+
+
 def _teardown_temp_db(path, old_db_path):
     import config.settings as s
     s.DB_PATH = old_db_path

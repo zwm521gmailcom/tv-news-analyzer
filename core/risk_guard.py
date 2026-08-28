@@ -93,13 +93,20 @@ def _sum_open_ticker_usd(ticker: str) -> float:
         return None
 
 
-def _today_realized_pnl() -> float:
+def _today_realized_pnl(as_of_date: Optional[str] = None) -> float:
     try:
         with sqlite3.connect(_db_path(), timeout=5) as conn:
-            row = conn.execute(
-                """SELECT COALESCE(SUM(realized_pnl), 0) FROM trade_history
-                   WHERE exit_date = strftime('%Y-%m-%d', 'now', '+8 hours')"""
-            ).fetchone()
+            if as_of_date:
+                row = conn.execute(
+                    """SELECT COALESCE(SUM(realized_pnl), 0) FROM trade_history
+                       WHERE exit_date = ?""",
+                    (as_of_date,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """SELECT COALESCE(SUM(realized_pnl), 0) FROM trade_history
+                       WHERE exit_date = strftime('%Y-%m-%d', 'now', '+8 hours')"""
+                ).fetchone()
         return float(row[0]) if row else 0.0
     except Exception as e:
         logger.warning("_today_realized_pnl failed: %s", e)
@@ -131,6 +138,7 @@ def check_recommendation(
     ticker: str,
     quantity_usd: float,
     horizon: str = "",
+    as_of_date: Optional[str] = None,
 ) -> tuple[bool, str]:
     """
     Check if a new recommendation is allowed under current risk limits.
@@ -143,7 +151,7 @@ def check_recommendation(
         return False, "风险状态不可用或 AI 已暂停 (AI_PAUSED=true)"
 
     # 2. Daily loss limit hit?
-    today_pnl = _today_realized_pnl()
+    today_pnl = _today_realized_pnl(as_of_date=as_of_date)
     if today_pnl is None:
         return False, "风险状态不可用：无法读取当日已实现盈亏"
     if today_pnl <= max_daily_loss():
@@ -164,7 +172,7 @@ def check_recommendation(
     return True, "ok"
 
 
-def get_status() -> dict:
+def get_status(as_of_date: Optional[str] = None) -> dict:
     """Snapshot of all risk states for UI display."""
     return {
         "ai_paused": is_ai_paused(),
@@ -173,5 +181,5 @@ def get_status() -> dict:
         "max_positions": max_positions(),
         "max_daily_loss": max_daily_loss(),
         "current_open_positions": _count_open_positions(),
-        "today_realized_pnl": _today_realized_pnl(),
+        "today_realized_pnl": _today_realized_pnl(as_of_date=as_of_date),
     }

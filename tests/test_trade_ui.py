@@ -45,6 +45,7 @@ class TradeUiRegressionTest(unittest.TestCase):
         self.assertIn("fail_count", self.js)
         self.assertIn("alert.active", self.js)
         self.assertIn("nextRunLabel", self.js)
+        self.assertIn("premium_snapshot", self.js)
 
     def test_new_copy_exists_in_both_languages(self):
         for key in ("system_banner", "next_run", "schedule_title", "risk_title"):
@@ -91,6 +92,12 @@ class TradeUiRegressionTest(unittest.TestCase):
     def test_detail_copy_has_bilingual_labels(self):
         for key in ("summary_total", "filter_all", "expand_details", "performance_ticker"):
             self.assertGreaterEqual(self.i18n.count(key), 2, key)
+
+    def test_positions_tab_uses_current_open_positions_only(self):
+        """当前持仓页不能把历史已平仓记录直接混入模拟账户。"""
+        self.assertIn("/api/trade/positions?status=open", self.js)
+        self.assertIn("当前持仓只由本轮最新推荐开仓决策生成", self.html)
+        self.assertIn("历史/手工记录，不作为新模拟输入", self.js)
 
 
 if __name__ == "__main__":

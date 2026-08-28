@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import settings as _settings
 from core.cookie_manager import inspect_cookie_runtime
 from core.ticker_names_zh import get_ticker_name_zh
+from core.time_utils import today_shanghai
 
 app = Flask(
     __name__,
@@ -49,6 +50,11 @@ def get_db():
     db = sqlite3.connect(_settings.DB_PATH)
     db.row_factory = sqlite3.Row
     return db
+
+
+def _trade_today() -> str:
+    """Return today's Asia/Shanghai date for the paper-trading boundary."""
+    return today_shanghai()
 
 
 @app.route("/favicon.ico")
@@ -1502,7 +1508,7 @@ def api_trade_status():
                           quantity_usd, created_at
                    FROM trade_positions WHERE current_status='open' ORDER BY created_at DESC"""
             ).fetchall()
-            today = time.strftime("%Y-%m-%d", time.localtime(time.time() + 8 * 3600))
+            today = today_shanghai()
             total_exposure = 0.0
             weighted_pct_sum = 0.0
             weight_sum = 0.0
@@ -1580,9 +1586,9 @@ def api_trade_status():
 
 @app.route("/api/trade/phase_stats")
 def api_trade_phase_stats():
-    """每个 AI role 的 last_run_at / status / fail_count / error_msg / 触发 alert。
+    """每个 scheduler role 的 last_run_at / status / fail_count / error_msg / 触发 alert。
 
-    Reads from system_state table. 5 roles: global_narrative, review, period_insights, trade_daily, trade_reflector.
+    Reads from system_state table. 5 AI roles plus the premium snapshot job.
     """
     try:
         db = get_db()
@@ -1592,6 +1598,7 @@ def api_trade_phase_stats():
 
         # 按 role 聚合
         roles_meta = {
+            "premium_snapshot": {"label": "资产溢价快照", "emoji": "📈", "schedule": "每天 03:30"},
             "global_narrative": {"label": "\u5168\u5c40\u53d9\u4e8b", "emoji": "\ud83c\udf0d", "schedule": "\u6bcf 6h"},
             "review":           {"label": "\u6301\u4ed3 Review", "emoji": "\ud83d\udcca", "schedule": "\u6bcf 6h"},
             "period_insights":  {"label": "4 \u5468\u671f\u6d1e\u5bdf", "emoji": "\ud83d\udcc5", "schedule": "\u6bcf\u5929 04:00"},
@@ -1681,6 +1688,36 @@ def api_trade_decisions():
                 (limit,),
             ).fetchall()
 
+        execution_date = _trade_today()
+
+        # 找出本轮日期内每个 ticker 最新的一条开仓决策。Executor 使用同一
+        # 条件，页面不能把旧 pending 行误显示成当前执行待办。
+        latest_recommendations = db.execute(
+            """SELECT id, decision_date, ticker, status, created_at
+               FROM trade_decisions
+               WHERE decision_type='recommendation'
+                 AND action='open'
+                 AND direction IN ('long', 'short')"""
+        ).fetchall()
+        latest_by_date_ticker = {}
+        for candidate in latest_recommendations:
+            key = (candidate["decision_date"], candidate["ticker"])
+            previous = latest_by_date_ticker.get(key)
+            if previous is None or (candidate["created_at"], candidate["id"]) > (previous["created_at"], previous["id"]):
+                latest_by_date_ticker[key] = candidate
+
+        # holding_advice 通过 references_decision_ids 指向产生该仓位的原始决策。
+        # 把当前/历史仓位状态带给 UI，避免把历史 hold 建议误认为执行队列。
+        position_rows = db.execute(
+            """SELECT id, decision_id, ticker, current_status, exit_date
+               FROM trade_positions
+               WHERE decision_id IS NOT NULL
+               ORDER BY id DESC"""
+        ).fetchall()
+        positions_by_decision = {}
+        for position in position_rows:
+            positions_by_decision.setdefault(position[1], []).append(position)
+
         result = []
         for r in rows:
             d = dict(r)
@@ -1694,15 +1731,91 @@ def api_trade_decisions():
                         d[jk] = []
                 else:
                     d[jk] = []
+
+            d["execution_eligible"] = (
+                d.get("decision_type") == "recommendation"
+                and d.get("action") == "open"
+            )
+            d["execution_current"] = False
+            d["execution_state"] = d.get("status") or "unknown"
+            if d["execution_eligible"] and d.get("status") == "pending":
+                latest = latest_by_date_ticker.get((execution_date, d.get("ticker")))
+                d["execution_current"] = bool(
+                    d.get("decision_date") == execution_date
+                    and latest is not None
+                    and int(latest["id"]) == int(d["id"])
+                )
+                d["execution_state"] = "ready" if d["execution_current"] else "stale"
+            d["linked_position"] = None
+            if d.get("decision_type") == "holding_advice":
+                linked = []
+                for origin_id in d.get("references_decision_ids", []):
+                    try:
+                        linked.extend(positions_by_decision.get(int(origin_id), []))
+                    except (TypeError, ValueError):
+                        continue
+                if linked:
+                    position = next(
+                        (p for p in linked if p[3] == "open"),
+                        linked[0],
+                    )
+                    d["linked_position"] = {
+                        "id": position[0],
+                        "ticker": position[2],
+                        "status": position[3],
+                        "exit_date": position[4],
+                    }
             result.append(d)
-        return jsonify({"ok": True, "count": len(result), "decisions": result})
+
+        # Keep decision history and current exposure as separate concepts.
+        # A holding_advice row is an observation attached to a position; it
+        # never means that a position is currently open or executable.
+        current_open_positions = sum(1 for p in position_rows if p[3] == "open")
+        active_holding_advice = sum(
+            1 for d in result
+            if d.get("decision_type") == "holding_advice"
+            and (d.get("linked_position") or {}).get("status") == "open"
+        )
+        historical_holding_advice = sum(
+            1 for d in result
+            if d.get("decision_type") == "holding_advice"
+            and (d.get("linked_position") or {}).get("status") == "closed"
+        )
+        summary = {
+            "total": len(result),
+            "pending_executable": sum(1 for d in result if d.get("execution_current")),
+            "stale_pending": sum(
+                1 for d in result
+                if d.get("execution_eligible")
+                and d.get("status") == "pending"
+                and not d.get("execution_current")
+            ),
+            "executed": sum(1 for d in result if d.get("execution_eligible") and d.get("status") == "executed"),
+            "current_open_positions": current_open_positions,
+            "active_holding_advice": active_holding_advice,
+            "historical_holding_advice": historical_holding_advice,
+        }
+        return jsonify({
+            "ok": True,
+            "count": len(result),
+            "decisions": result,
+            "summary": summary,
+            "execution": {
+                "date": execution_date,
+                "policy": "只执行当日每个 ticker 最新的 recommendation/open/pending",
+            },
+        })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
 
 @app.route("/api/trade/positions")
 def api_trade_positions():
-    """所有持仓（open + closed，按创建时间倒序）。open 持仓带 current_price + unrealized P&L。"""
+    """所有持仓（open + closed，按创建时间倒序）。
+
+    当前模拟仓位必须能回溯到实际执行的 recommendation/open 决策；历史
+    或手工记录仍保留，但明确标注为非当前决策输入。
+    """
     try:
         status_filter = request.args.get("status")  # 'open' / 'closed' / None=全部
         limit = int(request.args.get("limit", 100))
@@ -1711,25 +1824,58 @@ def api_trade_positions():
         db = get_db()
         if status_filter in ("open", "closed"):
             rows = db.execute(
-                """SELECT id, decision_id, ticker, tv_ticker, direction, entry_price,
-                          entry_date, quantity_usd, current_status, exit_price, exit_date,
-                          exit_reason, realized_pnl, realized_pnl_pct, created_at, closed_at
+                """SELECT trade_positions.id AS id, trade_positions.decision_id AS decision_id,
+                          trade_positions.ticker AS ticker, trade_positions.tv_ticker AS tv_ticker,
+                          trade_positions.direction AS direction, trade_positions.entry_price AS entry_price,
+                          trade_positions.entry_date AS entry_date, trade_positions.quantity_usd AS quantity_usd,
+                          trade_positions.current_status AS current_status, trade_positions.exit_price AS exit_price,
+                          trade_positions.exit_date AS exit_date, trade_positions.exit_reason AS exit_reason,
+                          trade_positions.realized_pnl AS realized_pnl,
+                          trade_positions.realized_pnl_pct AS realized_pnl_pct,
+                          trade_positions.created_at AS created_at, trade_positions.closed_at AS closed_at,
+                          d.decision_date AS source_decision_date,
+                          d.decision_type AS source_decision_type,
+                          d.action AS source_decision_action,
+                          d.status AS source_decision_status,
+                          d.executed_position_id AS source_executed_position_id
                    FROM trade_positions
-                   WHERE current_status = ?
-                   ORDER BY created_at DESC LIMIT ?""",
+                   LEFT JOIN trade_decisions d ON d.id = trade_positions.decision_id
+                   WHERE trade_positions.current_status = ?
+                   ORDER BY trade_positions.created_at DESC LIMIT ?""",
                 (status_filter, limit),
             ).fetchall()
         else:
             rows = db.execute(
-                """SELECT id, decision_id, ticker, tv_ticker, direction, entry_price,
-                          entry_date, quantity_usd, current_status, exit_price, exit_date,
-                          exit_reason, realized_pnl, realized_pnl_pct, created_at, closed_at
+                """SELECT trade_positions.id AS id, trade_positions.decision_id AS decision_id,
+                          trade_positions.ticker AS ticker, trade_positions.tv_ticker AS tv_ticker,
+                          trade_positions.direction AS direction, trade_positions.entry_price AS entry_price,
+                          trade_positions.entry_date AS entry_date, trade_positions.quantity_usd AS quantity_usd,
+                          trade_positions.current_status AS current_status, trade_positions.exit_price AS exit_price,
+                          trade_positions.exit_date AS exit_date, trade_positions.exit_reason AS exit_reason,
+                          trade_positions.realized_pnl AS realized_pnl,
+                          trade_positions.realized_pnl_pct AS realized_pnl_pct,
+                          trade_positions.created_at AS created_at, trade_positions.closed_at AS closed_at,
+                          d.decision_date AS source_decision_date,
+                          d.decision_type AS source_decision_type,
+                          d.action AS source_decision_action,
+                          d.status AS source_decision_status,
+                          d.executed_position_id AS source_executed_position_id
                    FROM trade_positions
-                   ORDER BY created_at DESC LIMIT ?""",
+                   LEFT JOIN trade_decisions d ON d.id = trade_positions.decision_id
+                   ORDER BY trade_positions.created_at DESC LIMIT ?""",
                 (limit,),
             ).fetchall()
 
         result = [dict(r) for r in rows]
+        for position in result:
+            linked_execution = (
+                position.get("source_decision_type") == "recommendation"
+                and position.get("source_decision_action") == "open"
+                and position.get("source_decision_status") == "executed"
+                and position.get("source_executed_position_id") in (None, position.get("id"))
+            )
+            position["simulation_source"] = "decision_execution" if linked_execution else "historical_or_manual"
+            position["simulation_source_valid"] = linked_execution
 
         # v1.2.1+: 给 open 持仓补 current_price + unrealized P&L（前端 UI 关键缺失）
         open_rows = [p for p in result if p.get("current_status") == "open"]
@@ -1737,7 +1883,7 @@ def api_trade_positions():
             try:
                 from core.price_client import get_close
                 from datetime import datetime
-                today = time.strftime("%Y-%m-%d", time.localtime(time.time() + 8 * 3600))
+                today = today_shanghai()
                 for p in open_rows:
                     try:
                         cur = get_close(p["ticker"], today)
@@ -1831,11 +1977,11 @@ def api_trade_positions_close():
         entry_date = pos["entry_date"]
         try:
             d1 = datetime.strptime(entry_date, "%Y-%m-%d")
-            d2 = datetime.strptime(time.strftime("%Y-%m-%d", time.localtime(time.time() + 8*3600)), "%Y-%m-%d")
+            d2 = datetime.strptime(today_shanghai(), "%Y-%m-%d")
             held_days = (d2 - d1).days
         except Exception:
             held_days = 0
-        exit_date = time.strftime("%Y-%m-%d", time.localtime(time.time() + 8*3600))
+        exit_date = today_shanghai()
 
         try:
             db.execute(
@@ -2078,6 +2224,20 @@ def _premium_asset_metadata() -> dict[str, dict]:
         return {}
 
 
+def _filter_snapshot_rows_to_registry(rows, asset_meta: dict[str, dict]):
+    """Remove stale-universe rows when the snapshot overlaps the registry.
+
+    Test/legacy databases may contain only historical tickers with no overlap;
+    keeping those rows preserves the time-series API. A real current snapshot
+    always contains registry members, so once overlap exists all non-registry
+    rows are stale and must not inflate current totals.
+    """
+    registry_tickers = set(asset_meta)
+    if not registry_tickers or not any(r["ticker"] in registry_tickers for r in rows):
+        return rows
+    return [r for r in rows if r["ticker"] in registry_tickers]
+
+
 def _premium_country_filter() -> str | None:
     """Return a normalized country filter; empty/all means no filter."""
     value = (request.args.get("country") or "").strip()
@@ -2095,28 +2255,47 @@ def _premium_asset_country(asset_meta: dict[str, dict], ticker: str, category: s
 
 @app.route("/api/premium/countries")
 def api_premium_countries():
-    """Return country groups that actually occur in the latest monitored snapshot."""
+    """Return country groups from the active registry plus live coverage.
+
+    The selector describes the monitored universe, not only the subset whose
+    latest quote happened to be available.  ``available_count`` keeps the
+    data-quality distinction visible to the UI.
+    """
     try:
         db = get_db()
         row = db.execute("SELECT MAX(snapshot_at) FROM asset_premium").fetchone()
         latest_ts = row[0] if row and row[0] else None
-        if not latest_ts:
-            return jsonify({"ok": True, "snapshot_at": None, "total_monitored": 0, "items": []})
-        rows = db.execute(
-            "SELECT ticker, category FROM asset_premium WHERE snapshot_at = ?",
-            (latest_ts,),
-        ).fetchall()
         asset_meta = _premium_asset_metadata()
-        counts: dict[str, int] = {}
-        for r in rows:
-            country = _premium_asset_country(asset_meta, r["ticker"], r["category"])
-            counts[country] = counts.get(country, 0) + 1
-        items = [{"country": country, "count": count} for country, count in counts.items()]
+        registry_rows = list(asset_meta.items())
+        available_by_ticker: dict[str, str] = {}
+        if latest_ts:
+            rows = db.execute(
+                "SELECT ticker, category FROM asset_premium WHERE snapshot_at = ?",
+                (latest_ts,),
+            ).fetchall()
+            rows = _filter_snapshot_rows_to_registry(rows, asset_meta)
+            for r in rows:
+                available_by_ticker[r["ticker"]] = _premium_asset_country(
+                    asset_meta, r["ticker"], r["category"]
+                )
+
+        groups: dict[str, dict[str, int]] = {}
+        for ticker, meta in registry_rows:
+            country = _premium_asset_country(asset_meta, ticker, meta.get("category"))
+            group = groups.setdefault(country, {"count": 0, "available_count": 0})
+            group["count"] += 1
+            if ticker in available_by_ticker:
+                group["available_count"] += 1
+        items = [
+            {"country": country, "count": group["count"], "available_count": group["available_count"]}
+            for country, group in groups.items()
+        ]
         items.sort(key=lambda item: (-item["count"], item["country"]))
         return jsonify({
             "ok": True,
             "snapshot_at": latest_ts,
-            "total_monitored": len(rows),
+            "total_monitored": len(registry_rows),
+            "total_available": len(available_by_ticker),
             "items": items,
         })
     except Exception as e:
@@ -2145,13 +2324,14 @@ def api_premium_summary():
         ).fetchall()
         asset_meta = _premium_asset_metadata()
         country_filter = _premium_country_filter()
+        registered_count = sum(
+            1 for meta in asset_meta.values()
+            if not country_filter or meta.get("country") == country_filter
+        )
         # A replacement universe intentionally keeps old snapshot rows for
         # auditability. Current summary cards must count only the active
-        # registry when those historical rows make the snapshot larger than
-        # the configured universe.
-        if not country_filter and len(rows) > len(asset_meta):
-            registry_tickers = set(asset_meta)
-            rows = [r for r in rows if r["ticker"] in registry_tickers]
+        # registry; stale rows can exist even when the snapshot is sparse.
+        rows = _filter_snapshot_rows_to_registry(rows, asset_meta)
         if country_filter:
             rows = [
                 r for r in rows
@@ -2203,6 +2383,7 @@ def api_premium_summary():
             "snapshot_at_iso": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(latest_ts)),
             "totals": {
                 "all": len(rows),
+                "registered": registered_count,
                 "overvalued": len(overvalued),
                 "undervalued": len(undervalued),
                 "neutral": len(neutral),
@@ -2245,9 +2426,7 @@ def api_premium_by_category_heatmap():
                    WHERE snapshot_at = ?""",
                 (latest_ts,),
             ).fetchall()
-            if not country_filter and len(rows) > len(asset_meta):
-                registry_tickers = set(asset_meta)
-                rows = [r for r in rows if r["ticker"] in registry_tickers]
+            rows = _filter_snapshot_rows_to_registry(rows, asset_meta)
             for r in rows:
                 if country_filter and _premium_asset_country(asset_meta, r["ticker"], r["category"]) != country_filter:
                     continue
@@ -2411,12 +2590,13 @@ def api_premium_by_category():
                         "premium_pct_ma500": None,
                         "data_points": 0,
                     }
-            # 未筛选时保留完整注册表，便于用户看到没有行情的配置资产。
-            # 国家筛选只针对当前监控快照，避免出现“统计 8 个、清单 58 个”的口径冲突。
-            if not country_filter:
-                existing_tickers = {r["ticker"] for r in rows}
-                rows = list(rows) + [row_by_ticker[t] for t in (m.get("ticker") for m in registry)
-                                     if t and t not in existing_tickers]
+            # 保留完整注册表，便于用户看到没有行情的配置资产；国家筛选
+            # 也必须沿用同一口径，否则会再次出现“国家统计 58 个、明细只有 49 个”。
+            existing_tickers = {r["ticker"] for r in rows}
+            rows = list(rows) + [
+                row_by_ticker[t] for t in (m.get("ticker") for m in registry)
+                if t and t not in existing_tickers
+            ]
 
         for r in rows:
             d = dict(r)
@@ -2572,27 +2752,99 @@ def api_premium_snapshot_at():
 
 @app.route("/api/premium/available_snapshots")
 def api_premium_available_snapshots():
-    """返回所有可用的 snapshot_at（去重，按时间倒序）。
-    用于前端"时光机"日期选择器。
+    """v1.2.3+: 返回所有可用 snapshot 的元数据 + 分页。
+
+    用于两个场景:
+    1. "时光机"日期选择器 (limit 模式，向后兼容)
+    2. "更新日志"弹窗 (page/page_size 分页模式)
+
+    每条记录字段:
+      - snapshot_at / snapshot_at_iso: snapshot 时间戳
+      - ticker_count: 本次 snapshot 包含的 ticker 数
+      - category_count: 涉及多少个 category
+      - avg_premium_pct: 本次 snapshot 的平均溢价率（用 COALESCE 兜底链）
+      - overvalued_count: 高估 ticker 数
+      - undervalued_count: 低估 ticker 数
+      - neutral_count: 中性 ticker 数
+      - created_at / created_at_iso: 数据写入 DB 的时间
     """
     try:
-        limit = int(request.args.get("limit", 30))
-        limit = max(1, min(limit, 200))
         db = get_db()
+
+        # 兼容旧版: ?limit=N (时光机选择器用)
+        if request.args.get("limit") is not None:
+            limit = int(request.args.get("limit", 30))
+            limit = max(1, min(limit, 200))
+            rows = db.execute(
+                """SELECT snapshot_at, COUNT(*) AS ticker_count,
+                          MAX(created_at) AS created_at
+                   FROM asset_premium
+                   GROUP BY snapshot_at
+                   ORDER BY snapshot_at DESC
+                   LIMIT ?""",
+                (limit,),
+            ).fetchall()
+            items = []
+            for r in rows:
+                d = dict(r)
+                d["snapshot_at_iso"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(d["snapshot_at"]))
+                items.append(d)
+            return jsonify({"ok": True, "count": len(items), "snapshots": items})
+
+        # 新版: ?page=N&page_size=M (更新日志弹窗用)
+        page = int(request.args.get("page", 1))
+        page_size = int(request.args.get("page_size", 20))
+        page = max(1, page)
+        page_size = max(1, min(page_size, 200))
+        offset = (page - 1) * page_size
+
+        # 总数
+        total = db.execute(
+            "SELECT COUNT(DISTINCT snapshot_at) FROM asset_premium"
+        ).fetchone()[0]
+
+        # 当前页（每个 snapshot 聚合所有 ticker 的元数据）
         rows = db.execute(
-            """SELECT snapshot_at, COUNT(*) AS ticker_count
-               FROM asset_premium
-               GROUP BY snapshot_at
-               ORDER BY snapshot_at DESC
-               LIMIT ?""",
-            (limit,),
+            """SELECT
+                 ap.snapshot_at,
+                 COUNT(*) AS ticker_count,
+                 COUNT(DISTINCT ap.category) AS category_count,
+                 ROUND(AVG(
+                   COALESCE(ap.premium_pct_ma500,
+                            ap.premium_pct_ma400,
+                            ap.premium_pct_ma300,
+                            ap.premium_pct_ma200)
+                 ), 2) AS avg_premium_pct,
+                 SUM(CASE WHEN COALESCE(ap.premium_pct_ma500, ap.premium_pct_ma400, ap.premium_pct_ma300, ap.premium_pct_ma200) > 0 THEN 1 ELSE 0 END) AS overvalued_count,
+                 SUM(CASE WHEN COALESCE(ap.premium_pct_ma500, ap.premium_pct_ma400, ap.premium_pct_ma300, ap.premium_pct_ma200) < 0 THEN 1 ELSE 0 END) AS undervalued_count,
+                 SUM(CASE WHEN COALESCE(ap.premium_pct_ma500, ap.premium_pct_ma400, ap.premium_pct_ma300, ap.premium_pct_ma200) IS NULL THEN 1 ELSE 0 END) AS neutral_count,
+                 MAX(ap.created_at) AS created_at
+               FROM asset_premium ap
+               GROUP BY ap.snapshot_at
+               ORDER BY ap.snapshot_at DESC
+               LIMIT ? OFFSET ?""",
+            (page_size, offset),
         ).fetchall()
+
         items = []
         for r in rows:
             d = dict(r)
             d["snapshot_at_iso"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(d["snapshot_at"]))
+            d["created_at_iso"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(d["created_at"]))
             items.append(d)
-        return jsonify({"ok": True, "count": len(items), "snapshots": items})
+
+        total_pages = (total + page_size - 1) // page_size if total else 0
+        return jsonify({
+            "ok": True,
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "count": len(items),
+            "total_pages": total_pages,
+            "has_prev": page > 1,
+            "has_next": page < total_pages,
+            "snapshots": items,
+        })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 

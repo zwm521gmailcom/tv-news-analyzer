@@ -7,7 +7,7 @@ v1.2.2+: 单品种独立 AI 决策 (per-instrument orchestration)
 1. 共享 context 一次（4 period insights / 全 open positions / 全 history / strategy / risk）
 2. 构造 candidate ticker universe
 3. 遍历 universe：每个 ticker 一次 AI call（聚焦单标的 + 4 周期对齐验证）
-4. 遍历 open positions：每个 position 一次 AI call（hold/close/trim 评估）
+4. 遍历 open positions：每个 position 一次 AI call（hold/close 评估）
 5. 去重 + 反向冲突检测
 6. 写 trade_decisions + bump strategy.applied_count
 
@@ -34,6 +34,7 @@ from core.ticker_mapping import (
 )
 from core.risk_guard import get_status
 from core.price_client import get_close
+from core.time_utils import today_shanghai
 
 logger = logging.getLogger(__name__)
 
@@ -48,8 +49,52 @@ _MIN_QTY_FLOOR = 20.0        # 最小仓位
 # 共享 context 收集（只跑一次）
 # ═════════════════════════════════════════════════════════
 
-async def _gather_insights_context() -> dict:
-    """读 4 period 各自 latest insight (从 period_insights 表)"""
+def _json_value(value, fallback):
+    if not value:
+        return fallback
+    try:
+        parsed = json.loads(value)
+        return parsed
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return fallback
+
+
+async def _gather_historical_insights_context(as_of_date: str) -> dict:
+    """Read the latest stored insight for each period visible on a replay date."""
+    out = {}
+    async with get_db() as db:
+        for period in ["daily", "3day", "weekly", "monthly"]:
+            cur = await db.execute(
+                """SELECT period, period_end, news_count, ai_summary, ai_themes,
+                          bullish_sectors, bearish_sectors, symbol_top, trend
+                   FROM period_insights_history
+                   WHERE period = ?
+                     AND date(period_end, 'unixepoch', '+8 hours') <= ?
+                   ORDER BY period_end DESC, generated_at DESC, id DESC
+                   LIMIT 1""",
+                (period, as_of_date),
+            )
+            row = await cur.fetchone()
+            if not row:
+                continue
+            out[period] = {
+                "summary": row[3] or "",
+                "themes": _json_value(row[4], []),
+                "bullish": _json_value(row[5], []),
+                "bearish": _json_value(row[6], []),
+                "trend": row[8] or "mixed",
+                "news_count": row[2] or 0,
+                "symbol_top": _json_value(row[7], []),
+                "as_of_date": as_of_date,
+                "source_period_end": row[1],
+            }
+    return out
+
+
+async def _gather_insights_context(as_of_date: Optional[str] = None) -> dict:
+    """Read 4 latest period insights, optionally bounded by a replay date."""
+    if as_of_date:
+        return await _gather_historical_insights_context(as_of_date)
     out = {}
     for period in ["daily", "3day", "weekly", "monthly"]:
         try:
@@ -86,17 +131,22 @@ async def _gather_open_positions() -> list[dict]:
         return []
 
 
-async def _gather_recent_summaries(limit: int = _RECENT_HISTORY) -> list[dict]:
+async def _gather_recent_summaries(limit: int = _RECENT_HISTORY,
+                                   as_of_date: Optional[str] = None) -> list[dict]:
     """读最近 N 条 trade_history（不区分 ticker）"""
     try:
         async with get_db() as db:
-            cur = await db.execute(
-                """SELECT position_id, ticker, direction, entry_date, exit_date, held_days,
-                          realized_pnl, realized_pnl_pct, summary, what_worked, what_didnt,
-                          logic_accuracy, tags
-                   FROM trade_history ORDER BY exit_date DESC LIMIT ?""",
-                (limit,),
-            )
+            query = """SELECT position_id, ticker, direction, entry_date, exit_date, held_days,
+                              realized_pnl, realized_pnl_pct, summary, what_worked, what_didnt,
+                              logic_accuracy, tags
+                       FROM trade_history"""
+            params = []
+            if as_of_date:
+                query += " WHERE exit_date <= ?"
+                params.append(as_of_date)
+            query += " ORDER BY exit_date DESC LIMIT ?"
+            params.append(limit)
+            cur = await db.execute(query, tuple(params))
             cols = [d[0] for d in cur.description]
             rows = await cur.fetchall()
         result = []
@@ -115,19 +165,26 @@ async def _gather_recent_summaries(limit: int = _RECENT_HISTORY) -> list[dict]:
         return []
 
 
-async def _gather_history_for_ticker(ticker: str, limit: int = _PER_TICKER_HISTORY) -> list[dict]:
+async def _gather_history_for_ticker(
+    ticker: str,
+    limit: int = _PER_TICKER_HISTORY,
+    as_of_date: Optional[str] = None,
+) -> list[dict]:
     """读某 ticker 最近 N 笔平仓历史（per-ticker 上下文）"""
     try:
         async with get_db() as db:
-            cur = await db.execute(
-                """SELECT position_id, ticker, direction, entry_date, exit_date, held_days,
-                          realized_pnl, realized_pnl_pct, summary, what_worked, what_didnt,
-                          logic_accuracy, tags
-                   FROM trade_history
-                   WHERE ticker = ?
-                   ORDER BY exit_date DESC LIMIT ?""",
-                (ticker, limit),
-            )
+            query = """SELECT position_id, ticker, direction, entry_date, exit_date, held_days,
+                              realized_pnl, realized_pnl_pct, summary, what_worked, what_didnt,
+                              logic_accuracy, tags
+                       FROM trade_history
+                       WHERE ticker = ?"""
+            params = [ticker]
+            if as_of_date:
+                query += " AND exit_date <= ?"
+                params.append(as_of_date)
+            query += " ORDER BY exit_date DESC LIMIT ?"
+            params.append(limit)
+            cur = await db.execute(query, tuple(params))
             cols = [d[0] for d in cur.description]
             rows = await cur.fetchall()
         result = []
@@ -146,14 +203,18 @@ async def _gather_history_for_ticker(ticker: str, limit: int = _PER_TICKER_HISTO
         return []
 
 
-async def _gather_latest_strategy() -> Optional[dict]:
+async def _gather_latest_strategy(as_of_date: Optional[str] = None) -> Optional[dict]:
     try:
         async with get_db() as db:
-            cur = await db.execute(
-                """SELECT id, adjustment_date, total_trades, win_rate, avg_pnl,
-                          best_tag, worst_tag, adjustments, confidence_in_patterns, reasoning
-                   FROM strategy_adjustments ORDER BY adjustment_date DESC LIMIT 1"""
-            )
+            query = """SELECT id, adjustment_date, total_trades, win_rate, avg_pnl,
+                              best_tag, worst_tag, adjustments, confidence_in_patterns, reasoning
+                       FROM strategy_adjustments"""
+            params = []
+            if as_of_date:
+                query += " WHERE adjustment_date <= ?"
+                params.append(as_of_date)
+            query += " ORDER BY adjustment_date DESC, id DESC LIMIT 1"
+            cur = await db.execute(query, tuple(params))
             cols = [d[0] for d in cur.description]
             row = await cur.fetchone()
         if not row:
@@ -466,12 +527,23 @@ def _build_per_position_prompt(
     insights_ctx: dict,
     ticker_history: list[dict],
     risk_status: dict,
+    as_of_date: Optional[str] = None,
 ) -> str:
-    """单 position 独立 prompt（hold/close/trim 决策）。"""
+    """单 position 独立 prompt（Advisor 权威的 hold/close 决策）。"""
     ticker = position.get("ticker", "")
-    held = (int(time.time() - time.mktime(time.strptime(position.get("entry_date", "1970-01-01"), "%Y-%m-%d"))) // 86400
-            if position.get("entry_date") else 0)
-    return f"""你是 AI 自主交易代理的 Advisor。本次任务：对【单持仓 #{position.get('id', '?')} {ticker} {position.get('direction', '')}】决定 hold / close / trim。
+    if position.get("entry_date"):
+        try:
+            end_date = as_of_date or today_shanghai()
+            from datetime import date
+            held = max(
+                0,
+                (date.fromisoformat(end_date) - date.fromisoformat(position["entry_date"])).days,
+            )
+        except (TypeError, ValueError):
+            held = 0
+    else:
+        held = 0
+    return f"""你是 AI 自主交易代理的 Advisor。本次任务：对【单持仓 #{position.get('id', '?')} {ticker} {position.get('direction', '')}】决定 hold / close。
 
 【持仓】
 - id: {position.get('id')}
@@ -496,13 +568,14 @@ def _build_per_position_prompt(
 1. 持仓 <= 2 天：除非强反转信号，否则 hold
 2. 4 周期对齐反转（≥2 period 转反向）→ close
 3. confidence 0-1
-4. 只输出 JSON
+4. 本日 Advisor 决策是正常持仓调整的唯一依据；horizon 只是参考周期，不代表自动到期平仓
+5. 只输出 JSON
 
 {{
   "position_id": {position.get('id')},
   "ticker": "{ticker}",
   "direction": "{position.get('direction')}",
-  "action": "hold" | "close" | "trim",
+  "action": "hold" | "close",
   "confidence": 0.85,
   "reasoning": "持仓 3 天盈利 5%，3day insight 仍支撑 long 逻辑"
 }}"""
@@ -529,6 +602,7 @@ async def _evaluate_ticker_open(
     strategy: Optional[dict],
     risk_status: dict,
     universe_size: int,
+    as_of_date: Optional[str] = None,
 ) -> dict:
     """单 ticker 独立 AI 调用，返回 open / skip 决策。
 
@@ -537,7 +611,9 @@ async def _evaluate_ticker_open(
              skip_reason?, raw?}
     """
     # 1. per-ticker context
-    ticker_history = await _gather_history_for_ticker(ticker, _PER_TICKER_HISTORY)
+    ticker_history = await _gather_history_for_ticker(
+        ticker, _PER_TICKER_HISTORY, as_of_date=as_of_date,
+    )
     open_positions_for_ticker = [p for p in open_positions if p.get("ticker") == ticker]
 
     # 2. 构造 prompt
@@ -604,11 +680,16 @@ async def _evaluate_position_hold(
     position: dict,
     insights_ctx: dict,
     risk_status: dict,
+    as_of_date: Optional[str] = None,
 ) -> dict:
-    """单 position 独立 AI 调用，返回 hold/close/trim 决策。"""
+    """单 position 独立 AI 调用，返回 Advisor 权威的 hold/close 决策。"""
     ticker = position.get("ticker", "")
-    ticker_history = await _gather_history_for_ticker(ticker, _PER_TICKER_HISTORY)
-    prompt = _build_per_position_prompt(position, insights_ctx, ticker_history, risk_status)
+    ticker_history = await _gather_history_for_ticker(
+        ticker, _PER_TICKER_HISTORY, as_of_date=as_of_date,
+    )
+    prompt = _build_per_position_prompt(
+        position, insights_ctx, ticker_history, risk_status, as_of_date=as_of_date,
+    )
 
     try:
         raw = await _minimax_request(prompt, max_tokens=800, temperature=0.3, timeout=60)
@@ -622,7 +703,7 @@ async def _evaluate_position_hold(
         return {"ok": False, "position_id": position.get("id"), "error": "json_parse_failed"}
 
     action = parsed.get("action", "hold")
-    if action not in ("hold", "close", "trim"):
+    if action not in ("hold", "close"):
         action = "hold"
         parsed["action"] = "hold"
 
@@ -668,6 +749,25 @@ def _dedup_decisions(decisions: list[dict]) -> list[dict]:
 # 写 DB（与 v1.2.1 兼容）
 # ═════════════════════════════════════════════════════════
 
+async def _supersede_pending_recommendations(decision_date: str) -> int:
+    """将同日上一轮未执行的开仓建议标记为已被最新判断替代。
+
+    这是状态变更而非删除：旧决策仍可审计，但不能在 Advisor 重跑、服务
+    重启或 AI 本轮改判为 skip 后继续进入模拟执行队列。
+    """
+    async with get_db() as db:
+        cur = await db.execute(
+            """UPDATE trade_decisions
+               SET status='cancelled', execution_error='superseded_by_latest_advisor'
+               WHERE decision_date = ?
+                 AND decision_type='recommendation'
+                 AND action='open'
+                 AND status='pending'""",
+            (decision_date,),
+        )
+        await db.commit()
+        return cur.rowcount
+
 async def _write_decisions(
     decision_date: str,
     result: dict,
@@ -676,6 +776,7 @@ async def _write_decisions(
     position_origin_decision: dict[int, int] = None,
     universe_size: int = 0,
     candidate_tickers: list[str] = None,
+    created_at: Optional[int] = None,
 ) -> int:
     recent_summary_position_ids = recent_summary_position_ids or []
     position_origin_decision = position_origin_decision or {}
@@ -684,14 +785,14 @@ async def _write_decisions(
     n = 0
     try:
         async with get_db() as db:
-            now = int(time.time())
+            now = int(created_at if created_at is not None else time.time())
             recent_summary_ids_json = json.dumps(recent_summary_position_ids, ensure_ascii=False)
 
             # Recommendations
             for rec in result.get("recommendations", []):
                 # ticker post-processing（最后兜底）
                 tk = _normalize_ticker(rec.get("ticker", ""))
-                await db.execute(
+                cur = await db.execute(
                     """INSERT INTO trade_decisions
                        (decision_date, decision_type, ticker, tv_ticker, direction, action,
                         confidence, horizon, reasoning, supporting_themes, supporting_news_ids, risks,
@@ -724,20 +825,41 @@ async def _write_decisions(
                 n += 1
 
             # Holdings advice
+            # Advisor 读取 open positions 后到写入之间可能刚好遇到 Closer 平仓。
+            # 再次以数据库当前状态校验，避免把已平仓仓位写成新的 hold 建议。
+            holding_position_ids = {
+                int(h.get("position_id"))
+                for h in result.get("holdings_advice", [])
+                if h.get("position_id") is not None
+            }
+            active_holding_position_ids = set()
+            if holding_position_ids:
+                placeholders = ",".join("?" for _ in holding_position_ids)
+                cur = await db.execute(
+                    f"SELECT id FROM trade_positions "
+                    f"WHERE current_status='open' AND id IN ({placeholders})",
+                    tuple(holding_position_ids),
+                )
+                active_holding_position_ids = {int(row[0]) for row in await cur.fetchall()}
+
             for h in result.get("holdings_advice", []):
                 pos_id = h.get("position_id")
-                if pos_id is None:
+                if pos_id is None or int(pos_id) not in active_holding_position_ids:
+                    logger.info(
+                        "skip holding advice for position #%s: position is no longer open",
+                        pos_id,
+                    )
                     continue
                 origin_decision_id = position_origin_decision.get(pos_id)
                 refs_decisions_json = json.dumps([origin_decision_id] if origin_decision_id else [], ensure_ascii=False)
                 holding_ticker = _normalize_ticker(h.get("ticker", ""))
-                await db.execute(
+                cur = await db.execute(
                     """INSERT INTO trade_decisions
                        (decision_date, decision_type, ticker, tv_ticker, direction, action,
-                        confidence, horizon, reasoning, supporting_themes, supporting_news_ids, risks,
-                        status, references_decision_ids, references_summary_ids, references_strategy_id,
+                       confidence, horizon, reasoning, supporting_themes, supporting_news_ids, risks,
+                        status, executed_position_id, references_decision_ids, references_summary_ids, references_strategy_id,
                         universe_size, candidate_tickers, quantity_usd, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?,
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?,
                                ?, ?, ?, ?)""",
                     (
                         decision_date,
@@ -752,6 +874,7 @@ async def _write_decisions(
                         json.dumps(h.get("supporting_themes", []), ensure_ascii=False),
                         json.dumps(h.get("supporting_news_ids", [])),
                         json.dumps(h.get("risks", []), ensure_ascii=False),
+                        int(pos_id),
                         refs_decisions_json,
                         recent_summary_ids_json,
                         strategy_id,
@@ -761,6 +884,7 @@ async def _write_decisions(
                         now,
                     ),
                 )
+                h["decision_id"] = cur.lastrowid
                 n += 1
 
             await db.commit()
@@ -784,7 +908,9 @@ async def _write_decisions(
 # 主入口（orchestrator）
 # ═════════════════════════════════════════════════════════
 
-async def run_advisor(decision_date: Optional[str] = None) -> dict:
+async def run_advisor(decision_date: Optional[str] = None,
+                      as_of_date: Optional[str] = None,
+                      decision_timestamp: Optional[int] = None) -> dict:
     """单品种独立 AI 决策 orchestrator。
 
     流程：
@@ -798,18 +924,25 @@ async def run_advisor(decision_date: Optional[str] = None) -> dict:
     Returns: {ok, decision_date, recommendations, holdings_advice, wrote,
               universe_size, skipped, errors, strategy_id}
     """
+    replay_as_of_date = as_of_date
     if not decision_date:
-        decision_date = time.strftime("%Y-%m-%d", time.localtime(time.time() + 8 * 3600))
+        decision_date = today_shanghai()
+    as_of_date = as_of_date or decision_date
 
     # 1. 共享 context
-    insights_ctx = await _gather_insights_context()
+    if replay_as_of_date:
+        insights_ctx = await _gather_insights_context(as_of_date=as_of_date)
+        summaries_all = await _gather_recent_summaries(limit=10, as_of_date=as_of_date)
+        strategy = await _gather_latest_strategy(as_of_date=as_of_date)
+    else:
+        insights_ctx = await _gather_insights_context()
+        summaries_all = await _gather_recent_summaries(limit=10)
+        strategy = await _gather_latest_strategy()
     if not insights_ctx:
         return {"ok": False, "error": "no_period_insights", "wrote": 0}
 
     open_positions = await _gather_open_positions()
-    summaries_all = await _gather_recent_summaries(limit=10)
-    strategy = await _gather_latest_strategy()
-    risk_status = get_status()
+    risk_status = get_status(as_of_date=as_of_date)
 
     # 2. Universe
     universe = await _build_ticker_universe(insights_ctx, open_positions, summaries_all)
@@ -821,10 +954,16 @@ async def run_advisor(decision_date: Optional[str] = None) -> dict:
     ticker_errors: list[dict] = []
     for ticker in universe:
         try:
-            decision = await _evaluate_ticker_open(
-                ticker, insights_ctx, open_positions, summaries_all,
-                strategy, risk_status, len(universe),
-            )
+            if replay_as_of_date:
+                decision = await _evaluate_ticker_open(
+                    ticker, insights_ctx, open_positions, summaries_all,
+                    strategy, risk_status, len(universe), as_of_date=as_of_date,
+                )
+            else:
+                decision = await _evaluate_ticker_open(
+                    ticker, insights_ctx, open_positions, summaries_all,
+                    strategy, risk_status, len(universe),
+                )
             if decision.get("ok") and decision.get("action") == "open":
                 raw_open_decisions.append(decision)
             elif decision.get("ok") and decision.get("action") == "skip":
@@ -839,7 +978,12 @@ async def run_advisor(decision_date: Optional[str] = None) -> dict:
     holdings_advice: list[dict] = []
     for pos in open_positions:
         try:
-            advice = await _evaluate_position_hold(pos, insights_ctx, risk_status)
+            if replay_as_of_date:
+                advice = await _evaluate_position_hold(
+                    pos, insights_ctx, risk_status, as_of_date=as_of_date,
+                )
+            else:
+                advice = await _evaluate_position_hold(pos, insights_ctx, risk_status)
             if advice.get("ok"):
                 holdings_advice.append(advice)
         except Exception as e:
@@ -854,6 +998,12 @@ async def run_advisor(decision_date: Optional[str] = None) -> dict:
     position_origin_decision = {p["id"]: p.get("decision_id") for p in open_positions if p.get("decision_id") is not None}
 
     try:
+        superseded = await _supersede_pending_recommendations(decision_date)
+    except Exception as e:
+        logger.error("Superseding previous decisions failed: %s", e)
+        return {"ok": False, "error": f"decision_boundary_failed: {e}", "wrote": 0}
+
+    try:
         wrote = await _write_decisions(
             decision_date,
             {"recommendations": open_decisions, "holdings_advice": holdings_advice},
@@ -862,6 +1012,7 @@ async def run_advisor(decision_date: Optional[str] = None) -> dict:
             position_origin_decision=position_origin_decision,
             universe_size=len(universe),
             candidate_tickers=universe,
+            created_at=decision_timestamp,
         )
     except Exception as e:
         logger.error("Write decisions failed: %s", e)
@@ -873,6 +1024,7 @@ async def run_advisor(decision_date: Optional[str] = None) -> dict:
         "recommendations": open_decisions,
         "holdings_advice": holdings_advice,
         "wrote": wrote,
+        "superseded": superseded,
         "universe_size": len(universe),
         "universe": universe,
         "skipped": len(universe) - len(raw_open_decisions),

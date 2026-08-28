@@ -14,6 +14,8 @@ import os
 import sys
 import time
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 # Make `core` importable when running this file directly.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -91,11 +93,11 @@ class CacheKeyTest(unittest.TestCase):
 
     def test_yfinance_key(self):
         from core.price_client import _key
-        self.assertEqual(_key("AAPL", "2026-08-24", "yfinance"), "AAPL|2026-08-24|yfinance")
+        self.assertEqual(_key("AAPL", "2026-08-24", "yfinance"), "v2|yfinance|AAPL|2026-08-24")
 
     def test_binance_key(self):
         from core.price_client import _key
-        self.assertEqual(_key("BTC-USD", "2026-08-24", "binance"), "BTC-USD|2026-08-24|binance")
+        self.assertEqual(_key("BTC-USD", "2026-08-24", "binance"), "v2|binance|BTC-USD|2026-08-24")
 
     def test_same_ticker_different_sources_produce_different_keys(self):
         from core.price_client import _key
@@ -170,6 +172,57 @@ class BinanceFetchFailureTest(unittest.TestCase):
     def test_invalid_date_returns_none(self):
         from core.price_client import _fetch_binance
         self.assertIsNone(_fetch_binance("BTC-USD", "not-a-date"))
+
+
+class YfinanceHistoricalIntegrityTest(unittest.TestCase):
+    """Historical misses must not be replaced with a current quote."""
+
+    def test_old_missing_date_does_not_use_recent_fallback(self):
+        from core import price_client
+
+        calls = []
+
+        class EmptyHistory:
+            empty = True
+
+        class FakeTicker:
+            def history(self, **kwargs):
+                calls.append(kwargs)
+                if "period" in kwargs:
+                    raise AssertionError("recent fallback must not run for an old date")
+                return EmptyHistory()
+
+        fake_yfinance = SimpleNamespace(Ticker=lambda ticker: FakeTicker())
+        with patch.dict(sys.modules, {"yfinance": fake_yfinance}):
+            result = price_client._fetch_yfinance("000300.SS", "2025-04-09")
+
+        self.assertIsNone(result)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["start"], "2025-04-09")
+
+    def test_weekend_date_uses_prior_trading_close_without_current_fallback(self):
+        from core import price_client
+        import pandas as pd
+
+        calls = []
+
+        class FakeTicker:
+            def history(self, **kwargs):
+                calls.append(kwargs)
+                if "period" in kwargs or kwargs.get("start") == "2026-08-23":
+                    return SimpleNamespace(empty=True)
+                return pd.DataFrame(
+                    {"Close": [101.0, 102.0]},
+                    index=pd.to_datetime(["2026-08-21", "2026-08-22"]),
+                )
+
+        fake_yfinance = SimpleNamespace(Ticker=lambda ticker: FakeTicker())
+        with patch.dict(sys.modules, {"yfinance": fake_yfinance}):
+            result = price_client._fetch_yfinance("000300.SS", "2026-08-23")
+
+        self.assertEqual(result, 102.0)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("period", calls[0])
 
 
 if __name__ == "__main__":

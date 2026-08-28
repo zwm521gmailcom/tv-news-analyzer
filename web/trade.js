@@ -50,7 +50,7 @@
     setTimeout(() => el.classList.remove('show'), ms);
   }
 
-  const scheduleRoleOrder = ['global_narrative', 'review', 'period_insights', 'trade_daily', 'trade_reflector'];
+  const scheduleRoleOrder = ['global_narrative', 'review', 'premium_snapshot', 'period_insights', 'trade_daily', 'trade_reflector'];
 
   function nextRunLabel(role, info, nowMs = Date.now()) {
     const at = Number(info && info.last_run_at);
@@ -63,6 +63,7 @@
       return '下一轮由调度器检查';
     }
     const dailyTimes = {
+      premium_snapshot: [3, 30],
       period_insights: [4, 0],
       trade_daily: [4, 1],
       trade_reflector: [23, 0],
@@ -343,15 +344,9 @@
     // 类型（推荐/持仓建议）
     const typeLabel = d.decision_type === 'recommendation' ? t('trade.field.tag_open') : t('trade.field.tag_holding');
     const typeBadge = `<span class="badge ${d.decision_type}">${typeLabel}</span>`;
-    // 状态（pending/executed/skipped/failed/cancelled）— 已存在的 i18n 键
-    const statusLabel = ({
-      pending:    t('trade.field.pending'),
-      executed:   t('trade.field.executed'),
-      skipped:    t('trade.field.skipped'),
-      failed:     t('trade.field.failed'),
-      cancelled:  t('trade.field.cancelled'),
-    })[d.status] || d.status;
-    const statusBadge = `<span class="badge ${d.status}">${escapeHtml(statusLabel)}</span>`;
+    // 持仓建议是观察结果，不进入执行队列；展示状态需要结合关联仓位。
+    const statusLabel = decisionDisplayStatus(d);
+    const statusBadge = `<span class="badge ${escapeHtml(decisionDisplayStatusClass(d))}">${escapeHtml(statusLabel)}</span>`;
     const actionLabel = d.action === 'open' ? '开仓' : (d.action === 'close' ? '平仓' : (d.action === 'hold' ? '持有' : (d.action === 'trim' ? '减仓' : d.action)));
     let execErr = '';
     if (d.execution_error) {
@@ -416,7 +411,7 @@
     loading.textContent = '加载中…';
     list.innerHTML = '';
     try {
-      const r = await fetch('/api/trade/positions?limit=100');
+      const r = await fetch('/api/trade/positions?status=open&limit=100');
       const j = await r.json();
       loading.style.display = 'none';
       if (!j.ok || !j.positions || j.positions.length === 0) {
@@ -730,9 +725,11 @@
   let positionsData = [];
   let historyData = [];
   let reflectionsData = [];
+  let decisionsSummaryMeta = null;
 
-  function detailMetric(label, value, tone = '') {
-    return `<div class="detail-metric"><div class="detail-metric-label">${escapeHtml(label)}</div><div class="detail-metric-value ${tone}">${escapeHtml(value)}</div></div>`;
+  function detailMetric(label, value, tone = '', sub = '') {
+    const subline = sub ? `<div class="detail-metric-sub">${escapeHtml(sub)}</div>` : '';
+    return `<div class="detail-metric"><div class="detail-metric-label">${escapeHtml(label)}</div><div class="detail-metric-value ${tone}">${escapeHtml(value)}</div>${subline}</div>`;
   }
 
   function setDetailOptions(selectId, values, labels = {}) {
@@ -757,15 +754,75 @@
     });
   }
 
-  function renderDecisionSummary(items = decisionsData) {
-    const pending = items.filter(d => d.status === 'pending').length;
-    const executed = items.filter(d => d.status === 'executed').length;
-    const holding = items.filter(d => d.decision_type === 'holding_advice').length;
+  function isExecutionPending(d) {
+    const eligible = d.execution_eligible != null
+      ? d.execution_eligible
+      : (d.decision_type === 'recommendation' && d.action === 'open');
+    return Boolean(eligible && d.status === 'pending' && d.execution_current !== false);
+  }
+
+  function decisionDisplayStatus(d) {
+    if (d.decision_type === 'holding_advice') {
+      const linkedStatus = d.linked_position && d.linked_position.status;
+      if (linkedStatus === 'open') return t('trade.field.holding_observing');
+      if (linkedStatus === 'closed') return t('trade.field.holding_closed');
+      return t('trade.field.holding_unlinked');
+    }
+    if (d.status === 'pending' && d.execution_current === false) {
+      return t('trade.field.stale_pending');
+    }
+    return ({
+      pending: t('trade.field.pending'),
+      executed: t('trade.field.executed'),
+      skipped: t('trade.field.skipped'),
+      failed: t('trade.field.failed'),
+      cancelled: t('trade.field.cancelled'),
+    })[d.status] || d.status || '—';
+  }
+
+  function decisionStatusKey(d) {
+    if (d.decision_type === 'holding_advice') {
+      const linkedStatus = d.linked_position && d.linked_position.status;
+      if (linkedStatus === 'open') return 'holding_observing';
+      if (linkedStatus === 'closed') return 'holding_closed';
+      return 'holding_unlinked';
+    }
+    if (d.status === 'pending' && d.execution_current === false) return 'stale_pending';
+    return d.status || '';
+  }
+
+  function decisionDisplayStatusClass(d) {
+    if (d.decision_type !== 'holding_advice') {
+      return (d.status === 'pending' && d.execution_current === false) ? 'cancelled' : (d.status || '');
+    }
+    const linkedStatus = d.linked_position && d.linked_position.status;
+    return linkedStatus === 'open' ? 'open' : (linkedStatus === 'closed' ? 'closed' : 'cancelled');
+  }
+
+  function renderDecisionSummary(items = decisionsData, summaryMeta = decisionsSummaryMeta) {
+    const pending = items.filter(isExecutionPending).length;
+    const executed = items.filter(d => d.execution_eligible && d.status === 'executed').length;
+    const fallbackOpen = new Set(
+      items
+        .filter(d => d.decision_type === 'holding_advice' && d.linked_position?.status === 'open')
+        .map(d => d.linked_position.id)
+    ).size;
+    const currentOpen = Number.isFinite(Number(summaryMeta?.current_open_positions))
+      ? Number(summaryMeta.current_open_positions)
+      : fallbackOpen;
+    const historicalHolding = items.filter(
+      d => d.decision_type === 'holding_advice' && d.linked_position?.status === 'closed'
+    ).length;
     $('decisionsSummary').innerHTML = [
       detailMetric('总决策', items.length),
       detailMetric('待执行', pending, pending ? 'red' : ''),
       detailMetric('已执行', executed, executed ? 'green' : ''),
-      detailMetric('持仓建议', holding),
+      detailMetric(
+        t('trade.field.current_open_label'),
+        currentOpen,
+        currentOpen ? 'green' : '',
+        `${t('trade.detail.historical_holding_advice')} ${historicalHolding} 条（仅记录）`
+      ),
     ].join('');
   }
 
@@ -775,7 +832,7 @@
     const direction = $('decisionDirectionFilter')?.value || 'all';
     const horizon = $('decisionHorizonFilter')?.value || 'all';
     return decisionsData.filter(d =>
-      (status === 'all' || d.status === status) &&
+      (status === 'all' || decisionStatusKey(d) === status) &&
       (type === 'all' || d.decision_type === type) &&
       (direction === 'all' || d.direction === direction) &&
       (horizon === 'all' || d.horizon === horizon)
@@ -786,8 +843,8 @@
     const conf = Math.round(Number(d.confidence || 0) * 100);
     const direction = d.direction === 'long' ? '做多' : '做空';
     const type = d.decision_type === 'recommendation' ? '推荐开仓' : '持仓建议';
-    const statusMap = {pending:'待执行', executed:'已执行', skipped:'已跳过', failed:'执行失败', cancelled:'已取消'};
-    const status = statusMap[d.status] || d.status || '—';
+    const status = decisionDisplayStatus(d);
+    const statusClass = decisionDisplayStatusClass(d);
     const horizonMap = {daily:'日内', '3day':'3日', weekly:'周内', monthly:'月内'};
     const action = {open:'开仓', close:'平仓', hold:'持有', trim:'减仓'}[d.action] || d.action || '—';
     const reason = escapeHtml(d.reasoning || '—');
@@ -797,6 +854,7 @@
       ${d.risks?.length ? `<div style="color:var(--red);"><strong>风险：</strong>${d.risks.map(escapeHtml).join(' · ')}</div>` : ''}
       ${news ? `<div><strong style="color:var(--blue);">📰 新闻：</strong>${news}</div>` : ''}
       <div><strong>候选池：</strong>${d.universe_size ?? '—'} 个${d.candidate_tickers?.length ? ` · ${d.candidate_tickers.slice(0, 5).map(escapeHtml).join(', ')}${d.candidate_tickers.length > 5 ? ' …' : ''}` : ''}</div>
+      ${d.execution_state === 'stale' ? `<div style="color:var(--text-muted);"><strong>执行边界：</strong>历史或重复决策，仅保留审计，不会创建新的模拟持仓。</div>` : ''}
       ${d.execution_error ? `<div style="color:var(--red);"><strong>执行错误：</strong>${escapeHtml(d.execution_error)}</div>` : ''}`;
     return `<div class="data-table-row decision-grid expandable-row">
       <div class="data-table-cell primary">${escapeHtml(d.ticker || '—')}<span class="subline">${type}${d.tv_ticker && d.tv_ticker !== d.ticker ? ` · ${escapeHtml(d.tv_ticker)}` : ''}</span></div>
@@ -804,7 +862,7 @@
       <div class="data-table-cell"><span class="badge ${d.direction === 'long' ? 'long' : 'short'}">${direction}</span></div>
       <div class="data-table-cell mono">${conf}%</div>
       <div class="data-table-cell">${escapeHtml(horizonMap[d.horizon] || d.horizon || '—')}</div>
-      <div class="data-table-cell"><span class="badge ${escapeHtml(d.status || '')}">${escapeHtml(status)}</span></div>
+      <div class="data-table-cell"><span class="badge ${escapeHtml(statusClass)}">${escapeHtml(status)}</span></div>
       <div class="data-table-cell"><strong>${escapeHtml(d.decision_date || '—')}</strong><span class="subline">${fmtDate(d.created_at)}</span></div>
       <div class="expandable-row"><details><summary>${escapeHtml(t('trade.detail.expand_details'))}</summary><div class="expandable-content">${detail}</div></details></div>
     </div>`;
@@ -828,7 +886,13 @@
       loading.style.display = 'none';
       if (!j.ok) { $('decisionsList').innerHTML = renderEmpty('✗', j.error || '加载失败'); return; }
       decisionsData = Array.isArray(j.decisions) ? j.decisions : [];
-      setDetailOptions('decisionStatusFilter', decisionsData.map(d => d.status), {pending:'待执行', executed:'已执行', skipped:'已跳过', failed:'执行失败', cancelled:'已取消'});
+      decisionsSummaryMeta = j.summary || null;
+      setDetailOptions('decisionStatusFilter', decisionsData.map(decisionStatusKey), {
+        pending:'待执行', stale_pending: t('trade.field.stale_pending'), executed:'已执行', skipped:'已跳过', failed:'执行失败', cancelled:'已取消',
+        holding_observing: t('trade.field.holding_observing'),
+        holding_closed: t('trade.field.holding_closed'),
+        holding_unlinked: t('trade.field.holding_unlinked'),
+      });
       setDetailOptions('decisionTypeFilter', decisionsData.map(d => d.decision_type), {recommendation:'推荐开仓', holding_advice:'持仓建议'});
       setDetailOptions('decisionDirectionFilter', decisionsData.map(d => d.direction), {long:'做多', short:'做空'});
       setDetailOptions('decisionHorizonFilter', decisionsData.map(d => d.horizon), {daily:'日内', '3day':'3日', weekly:'周内', monthly:'月内'});
@@ -855,15 +919,18 @@
     const price = open ? (p.current_price ? fmtMoney(p.current_price) : '—') : fmtMoney(p.exit_price || 0);
     const status = open ? '<span class="badge open">持仓中</span>' : '<span class="badge closed">已平仓</span>';
     const close = open ? `<button class="btn danger" data-close-position="${p.id}">手动平仓</button>` : '';
+    const source = p.simulation_source === 'decision_execution'
+      ? `决策 #${p.decision_id ?? '—'} · ${p.source_decision_date || '—'}`
+      : '历史/手工记录，不作为新模拟输入';
     return `<div class="data-table-row position-grid expandable-row">
-      <div class="data-table-cell primary">${escapeHtml(p.ticker || '—')}<span class="subline">${p.tv_ticker && p.tv_ticker !== p.ticker ? escapeHtml(p.tv_ticker) : `position #${p.id}`}</span></div>
+      <div class="data-table-cell primary">${escapeHtml(p.ticker || '—')}<span class="subline">${escapeHtml(source)}</span></div>
       <div class="data-table-cell"><span class="badge ${p.direction === 'long' ? 'long' : 'short'}">${p.direction === 'long' ? '做多' : '做空'}</span></div>
       <div class="data-table-cell">${status}</div>
       <div class="data-table-cell mono">${fmtMoney(p.quantity_usd || 0)}</div>
       <div class="data-table-cell mono">${fmtMoney(p.entry_price || 0)}<span class="subline">${escapeHtml(p.entry_date || '—')}</span></div>
       <div class="data-table-cell mono">${price}<span class="subline">${open ? '实时价格' : escapeHtml(p.exit_date || '—')}</span></div>
       <div class="data-table-cell ${pnlClass}">${fmtMoney(pnl)}<span class="subline">${pct > 0 ? '+' : ''}${pct.toFixed(1)}%</span><div class="inline-actions">${close}</div></div>
-      <div class="expandable-row"><details><summary>${escapeHtml(t('trade.detail.expand_details'))}</summary><div class="expandable-content"><div><strong>离场原因：</strong>${escapeHtml(p.exit_reason || '尚未平仓')}</div><div><strong>持有天数：</strong>${p.days_held ?? '—'} · <strong>决策：</strong>#${escapeHtml(p.decision_id ?? '—')}</div></div></details></div>
+      <div class="expandable-row"><details><summary>${escapeHtml(t('trade.detail.expand_details'))}</summary><div class="expandable-content"><div><strong>来源：</strong>${escapeHtml(source)}</div><div><strong>决策状态：</strong>${escapeHtml(p.source_decision_status || '无关联决策')}</div><div><strong>离场原因：</strong>${escapeHtml(p.exit_reason || '尚未平仓')}</div><div><strong>持有天数：</strong>${p.days_held ?? '—'}</div></div></details></div>
     </div>`;
   }
 
@@ -883,7 +950,7 @@
     const loading = $('positionsLoading');
     loading.style.display = 'block';
     try {
-      const j = await (await fetch('/api/trade/positions?limit=100')).json();
+      const j = await (await fetch('/api/trade/positions?status=open&limit=100')).json();
       loading.style.display = 'none';
       if (!j.ok) { $('positionsList').innerHTML = renderEmpty('✗', j.error || '加载失败'); return; }
       positionsData = Array.isArray(j.positions) ? j.positions : [];

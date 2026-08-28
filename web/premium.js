@@ -185,7 +185,7 @@
         activeCountry = 'all';
         select.value = 'all';
       }
-      $('countryFilterCount').textContent = `${j.total_monitored || 0} 个当前监控资产 · ${j.items?.length || 0} 个国家/地区组`;
+      $('countryFilterCount').textContent = `${t('premium.sub.monitored')} ${j.total_monitored || 0} · ${t('premium.sub.available')} ${j.total_available ?? 0} · ${j.items?.length || 0} ${t('premium.sub.country_groups')}`;
     } catch (e) {
       console.warn('loadCountryOptions failed:', e);
     }
@@ -201,45 +201,56 @@
   }
 
   async function loadSummary() {
+    // v1.2.3+: 保存滚动位置，避免 innerHTML 替换重置到顶部
+    const _scrollY = window.scrollY;
     try {
-      const r = await fetch(`/api/premium/summary?country=${encodeURIComponent(activeCountry)}`);
-      const j = await r.json();
-      if (!j.ok) { showEmpty(); return; }
-      if (j.empty) {
+      try {
+        const r = await fetch(`/api/premium/summary?country=${encodeURIComponent(activeCountry)}`);
+        const j = await r.json();
+        if (!j.ok) { showEmpty(); return; }
+        if (j.empty) {
+          showEmpty();
+          return;
+        }
+        summaryCache = j;
+        lastFetchTs = Date.now();
+
+        // 时间戳
+        $('snapshotStamp').textContent = `${t('premium.stamp')}: ${j.snapshot_at_iso || fmtDate(j.snapshot_at)}`;
+
+        const t2 = j.totals;
+        $('totalCount').textContent = t2.all;
+        $('totalSub').textContent = `${t('premium.sub.monitored')} ${t2.registered ?? t2.all} · ${t('premium.click_detail')}`;
+        $('overvaluedCount').textContent = t2.overvalued;
+        $('undervaluedCount').textContent = t2.undervalued;
+        $('overvaluedPct').textContent = `${t2.all ? (t2.overvalued / t2.all * 100).toFixed(0) : 0}% ${t('premium.of_total')}`;
+        $('undervaluedPct').textContent = `${t2.all ? (t2.undervalued / t2.all * 100).toFixed(0) : 0}% ${t('premium.of_total')}`;
+
+        const avg = t2.avg_premium_pct;
+        const avgEl = $('avgPremium');
+        avgEl.textContent = fmtPct(avg);
+        avgEl.className = 'card-value ' + (avg > 0 ? 'up' : (avg < 0 ? 'down' : ''));
+
+        // v1.2.3+: 加载 category heatmap
+        loadHeatmap();
+        // 明细表默认收起；刷新时保留用户当前选中的类别。
+        if (activeCategory) {
+          loadCategoryTickerList(activeCategory);
+        } else if (activeSummaryFilter) {
+          loadSummaryDetails(activeSummaryFilter);
+        } else {
+          $('allAssetsSection').style.display = 'none';
+        }
+      } catch (e) {
+        console.error('loadSummary failed:', e);
         showEmpty();
-        return;
       }
-      summaryCache = j;
-      lastFetchTs = Date.now();
-
-      // 时间戳
-      $('snapshotStamp').textContent = `${t('premium.stamp')}: ${j.snapshot_at_iso || fmtDate(j.snapshot_at)}`;
-
-      const t2 = j.totals;
-      $('totalCount').textContent = t2.all;
-      $('overvaluedCount').textContent = t2.overvalued;
-      $('undervaluedCount').textContent = t2.undervalued;
-      $('overvaluedPct').textContent = `${t2.all ? (t2.overvalued / t2.all * 100).toFixed(0) : 0}% ${t('premium.of_total')}`;
-      $('undervaluedPct').textContent = `${t2.all ? (t2.undervalued / t2.all * 100).toFixed(0) : 0}% ${t('premium.of_total')}`;
-
-      const avg = t2.avg_premium_pct;
-      const avgEl = $('avgPremium');
-      avgEl.textContent = fmtPct(avg);
-      avgEl.className = 'card-value ' + (avg > 0 ? 'up' : (avg < 0 ? 'down' : ''));
-
-      // v1.2.3+: 加载 category heatmap
-      loadHeatmap();
-      // 明细表默认收起；刷新时保留用户当前选中的类别。
-      if (activeCategory) {
-        loadCategoryTickerList(activeCategory);
-      } else if (activeSummaryFilter) {
-        loadSummaryDetails(activeSummaryFilter);
-      } else {
-        $('allAssetsSection').style.display = 'none';
+    } finally {
+      // 恢复滚动位置（避免自动刷新跳到顶部）
+      if (_scrollY > 0) {
+        // 用 requestAnimationFrame 等 DOM 渲染完再恢复
+        requestAnimationFrame(() => window.scrollTo(0, _scrollY));
       }
-    } catch (e) {
-      console.error('loadSummary failed:', e);
-      showEmpty();
     }
   }
 
@@ -577,13 +588,98 @@
     $('clock').textContent = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   }
 
+  // ── v1.2.3+: 更新日志 modal ──
+  const logState = { page: 1, pageSize: 10, total: 0, totalPages: 0 };
+
+  async function openUpdateLog() {
+    logState.page = 1;
+    $('logModal').classList.add('active');
+    await loadUpdateLog();
+  }
+
+  function closeUpdateLog() {
+    $('logModal').classList.remove('active');
+  }
+
+  async function loadUpdateLog() {
+    const list = $('logList');
+    const bar = $('logSummaryBar');
+    list.innerHTML = `<div class="loading">${t('premium.update_log.loading')}</div>`;
+    try {
+      const r = await fetch(`/api/premium/available_snapshots?page=${logState.page}&page_size=${logState.pageSize}`);
+      const j = await r.json();
+      if (!j.ok) {
+        list.innerHTML = `<div class="empty"><div class="empty-text">${t('premium.empty.error')}: ${escapeHtml(j.error || 'unknown')}</div></div>`;
+        return;
+      }
+      logState.total = j.total;
+      logState.totalPages = j.total_pages;
+      // 顶部 summary
+      bar.innerHTML = `${t('premium.update_log.total')}: <b>${j.total}</b> · ${t('premium.update_log.page')} <b>${j.page}</b> / ${j.total_pages || 1}`;
+      // 列表
+      if (!j.snapshots || j.snapshots.length === 0) {
+        list.innerHTML = `<div class="empty"><div class="empty-text">${t('premium.update_log.empty')}</div></div>`;
+      } else {
+        list.innerHTML = renderLogHeader() + j.snapshots.map(renderLogRow).join('');
+      }
+      // 翻页
+      $('logPageInfo').textContent = `${j.page} / ${j.total_pages || 1}`;
+      $('logPrev').disabled = !j.has_prev;
+      $('logNext').disabled = !j.has_next;
+    } catch (e) {
+      list.innerHTML = `<div class="empty"><div class="empty-text">${t('premium.empty.error')}: ${escapeHtml(e.message)}</div></div>`;
+    }
+  }
+
+  function renderLogHeader() {
+    return `<div class="log-row log-row-head">
+      <div>${t('premium.update_log.col_time')}</div>
+      <div>${t('premium.update_log.col_meta')}</div>
+      <div style="text-align:right;">${t('premium.update_log.col_avg')}</div>
+      <div style="text-align:right;">${t('premium.update_log.col_over')}</div>
+      <div style="text-align:right;">${t('premium.update_log.col_under')}</div>
+    </div>`;
+  }
+
+  function renderLogRow(s) {
+    const avg = s.avg_premium_pct || 0;
+    const dir = avg > 0.5 ? 'up' : (avg < -0.5 ? 'down' : 'flat');
+    const sign = avg > 0 ? '+' : '';
+    const cat = s.category_count || 0;
+    return `<div class="log-row">
+      <div class="log-time">${escapeHtml(s.snapshot_at_iso)}</div>
+      <div>
+        <div>${s.ticker_count} ${t('premium.update_log.tickers')} · ${cat} ${t('premium.update_log.categories')}</div>
+        <div class="log-counts" style="text-align:left; color:var(--muted); margin-top:2px;">${t('premium.update_log.written_at')}: ${escapeHtml(s.created_at_iso)}</div>
+      </div>
+      <div class="log-avg ${dir}" style="text-align:right;">${sign}${avg.toFixed(2)}%</div>
+      <div class="log-counts"><span class="over">${s.overvalued_count || 0}</span> ${t('premium.update_log.over')}</div>
+      <div class="log-counts"><span class="under">${s.undervalued_count || 0}</span> ${t('premium.update_log.under')}</div>
+    </div>`;
+  }
+
   // ── 绑定 ──
   $('modalClose').addEventListener('click', closeDetailModal);
   $('detailModal').addEventListener('click', (e) => {
     if (e.target.id === 'detailModal') closeDetailModal();
   });
+  // v1.2.3+: 更新日志 modal 绑定
+  $('btnUpdateLog').addEventListener('click', openUpdateLog);
+  $('logModalClose').addEventListener('click', closeUpdateLog);
+  $('logModal').addEventListener('click', (e) => {
+    if (e.target.id === 'logModal') closeUpdateLog();
+  });
+  $('logPrev').addEventListener('click', () => {
+    if (logState.page > 1) { logState.page--; loadUpdateLog(); }
+  });
+  $('logNext').addEventListener('click', () => {
+    if (logState.page < logState.totalPages) { logState.page++; loadUpdateLog(); }
+  });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeDetailModal();
+    if (e.key === 'Escape') {
+      if ($('logModal').classList.contains('active')) closeUpdateLog();
+      else if ($('detailModal').classList.contains('active')) closeDetailModal();
+    }
   });
 
   setInterval(updateClock, 1000);
@@ -594,7 +690,11 @@
   loadSummary();
 
   // 每60s 自动 refresh summary（dashboard 模式）
+  // v1.2.3+: 标签页不可见时跳过；modal 打开时跳过；避免打扰用户阅读
   setInterval(() => {
+    if (document.hidden) return;                                       // 标签页切走
+    if ($('detailModal') && $('detailModal').classList.contains('active')) return;  // modal 打开
+    if ($('logModal') && $('logModal').classList.contains('active')) return;       // log 打开
     if (Date.now() - lastFetchTs > 30000) loadSummary();
   }, 60000);
 })();

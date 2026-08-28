@@ -1,7 +1,7 @@
 """
 Trade Executor — AI 角色 2 (04:01-04:02)
 
-读 trade_decisions WHERE status='pending' AND action='open'
+读本轮 decision_date 下每个 ticker 最新的 recommendation/open/pending
 → 对每条 risk_guard.check + yfinance.get_close
 → 写 trade_positions + UPDATE decision status='executed'
 """
@@ -10,20 +10,20 @@ from __future__ import annotations
 import json
 import logging
 import time
-from datetime import datetime
 from typing import Optional
 
 from db.database import get_db
 from core.price_client import get_close
 from core.risk_guard import check_recommendation, is_ai_paused
 from core.ticker_mapping import canonical_ticker, yfinance_to_tv, tv_to_yfinance
+from core.time_utils import today_shanghai
 
 logger = logging.getLogger(__name__)
 
 
 def _now_date() -> str:
     """Asia/Shanghai 当前日期 (YYYY-MM-DD)"""
-    return time.strftime("%Y-%m-%d", time.localtime(time.time() + 8 * 3600))
+    return today_shanghai()
 
 
 def _clamp_quantity(suggested: float, ticker_cumulative_open: float) -> float:
@@ -40,8 +40,15 @@ def _clamp_quantity(suggested: float, ticker_cumulative_open: float) -> float:
     return max(20, q) if q >= 20 else 0.0
 
 
-async def _read_pending_recommendations() -> list[dict]:
-    """读 status='pending' AND action='open' 的 recommendations"""
+async def _read_pending_recommendations(decision_date: Optional[str] = None) -> list[dict]:
+    """读取本轮可执行的最新开仓决策。
+
+    模拟交易的输入必须是 Advisor 本轮的结果。历史 pending 行不能在
+    服务重启后被重新开仓；同一 ticker 同一天重复运行 Advisor 时，也只
+    允许最新一条 recommendation 进入 Executor。旧行保留在数据库，供
+    审计使用，但不会再改变当前模拟账户。
+    """
+    execution_date = decision_date or _now_date()
     try:
         async with get_db() as db:
             cur = await db.execute(
@@ -53,7 +60,20 @@ async def _read_pending_recommendations() -> list[dict]:
                      AND action='open'
                      AND direction IN ('long', 'short')
                      AND status='pending'
-                   ORDER BY confidence DESC, id ASC"""
+                     AND decision_date = ?
+                     AND id = (
+                         SELECT latest.id
+                         FROM trade_decisions latest
+                         WHERE latest.decision_date = ?
+                           AND latest.decision_type='recommendation'
+                           AND latest.action='open'
+                           AND latest.direction IN ('long', 'short')
+                           AND latest.ticker = trade_decisions.ticker
+                         ORDER BY latest.created_at DESC, latest.id DESC
+                         LIMIT 1
+                     )
+                   ORDER BY confidence DESC, id ASC""",
+                (execution_date, execution_date),
             )
             cols = [d[0] for d in cur.description]
             rows = await cur.fetchall()
@@ -86,6 +106,7 @@ async def _ticker_cumulative_open_usd(ticker: str) -> float:
 async def _write_position(
     decision_id: int, ticker: str, tv_ticker: Optional[str],
     direction: str, entry_price: float, entry_date: str, quantity_usd: float,
+    created_at: Optional[int] = None,
 ) -> int:
     """写 trade_positions 返回 position_id"""
     async with get_db() as db:
@@ -96,7 +117,7 @@ async def _write_position(
                VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?)""",
             (
                 decision_id, ticker, tv_ticker, direction, entry_price, entry_date,
-                quantity_usd, int(time.time()),
+                quantity_usd, int(created_at if created_at is not None else time.time()),
             ),
         )
         await db.commit()
@@ -122,7 +143,8 @@ async def _update_decision_status(decision_id: int, status: str, position_id: Op
         await db.commit()
 
 
-async def execute_one(decision_row: dict) -> dict:
+async def execute_one(decision_row: dict, execution_date: Optional[str] = None,
+                      execution_timestamp: Optional[int] = None) -> dict:
     """
     执行单条 recommendation。
     Returns: {"decision_id", "status", "position_id"?, "error"?}
@@ -152,14 +174,16 @@ async def execute_one(decision_row: dict) -> dict:
         return {"decision_id": decision_id, "status": "skipped", "error": "quantity_too_small"}
 
     # 3. Risk guard check
-    allow, reason = check_recommendation(ticker, qty, horizon)
+    entry_date = execution_date or _now_date()
+    allow, reason = check_recommendation(
+        ticker, qty, horizon, as_of_date=entry_date if execution_date else None,
+    )
     if not allow:
         await _update_decision_status(decision_id, "skipped", error=reason)
         return {"decision_id": decision_id, "status": "skipped", "error": reason}
 
     # 4. yfinance get close
     #    AI 有时返回 TV 风格 ticker (US10Y/BTCUSD)，加一个 TV→yfinance fallback
-    entry_date = _now_date()
     entry_price = get_close(ticker, entry_date)
     if (entry_price is None or entry_price <= 0) and ticker != tv_to_yfinance(ticker):
         # AI 给了 TV 风格，尝试映射到 yfinance 风格
@@ -178,7 +202,8 @@ async def execute_one(decision_row: dict) -> dict:
     # 5. 写 position
     try:
         position_id = await _write_position(
-            decision_id, ticker, tv_ticker, direction, entry_price, entry_date, qty
+            decision_id, ticker, tv_ticker, direction, entry_price, entry_date, qty,
+            created_at=execution_timestamp,
         )
     except Exception as e:
         await _update_decision_status(decision_id, "failed", error=f"db_write_failed:{e}")
@@ -198,7 +223,8 @@ async def execute_one(decision_row: dict) -> dict:
     }
 
 
-async def run_executor() -> dict:
+async def run_executor(decision_date: Optional[str] = None,
+                       execution_timestamp: Optional[int] = None) -> dict:
     """
     Executor 主入口。
     Returns: {"ok": bool, "total": N, "executed": M, "skipped": K, "failed": F, "details": [...]}
@@ -206,14 +232,19 @@ async def run_executor() -> dict:
     if is_ai_paused():
         return {"ok": False, "error": "AI_PAUSED", "total": 0, "executed": 0, "skipped": 0, "failed": 0}
 
-    recs = await _read_pending_recommendations()
+    execution_date = decision_date or _now_date()
+    recs = await _read_pending_recommendations(decision_date=execution_date)
     if not recs:
         return {"ok": True, "total": 0, "executed": 0, "skipped": 0, "failed": 0, "details": []}
 
     results = []
     n_exec = n_skip = n_fail = 0
     for rec in recs:
-        r = await execute_one(rec)
+        r = await execute_one(
+            rec,
+            execution_date=execution_date,
+            execution_timestamp=execution_timestamp,
+        )
         results.append(r)
         if r["status"] == "executed":
             n_exec += 1

@@ -26,6 +26,32 @@ logger = logging.getLogger(__name__)
 DEFAULT_HORIZONS = (200, 300, 365, 400, 500)
 DEFAULT_WINDOW = 5  # ±5 天
 
+# These registry symbols are valid display labels, but the configured market
+# clients do not provide historical closes for them.  Keep them in the
+# registry while avoiding hundreds of doomed one-day requests during a full
+# snapshot rebuild.
+_UNSUPPORTED_HISTORICAL_TICKERS = {"^VXD"}
+
+
+def _is_mainland_market_ticker(ticker: str) -> bool:
+    """Return whether a ticker is an A-share Shanghai/Shenzhen symbol."""
+    return (ticker or "").strip().upper().endswith((".SS", ".SZ"))
+
+
+def _is_unsupported_non_yfinance_market(ticker: str) -> bool:
+    """Return whether a known market shape has no configured fallback source."""
+    normalized = (ticker or "").strip().upper()
+    return (
+        _is_mainland_market_ticker(normalized)
+        or normalized.endswith("=X")
+        or normalized in _UNSUPPORTED_HISTORICAL_TICKERS
+    )
+
+
+def _is_crypto_ticker(ticker: str) -> bool:
+    """Return whether the registry uses the project's ``BASE-USD`` crypto form."""
+    return (ticker or "").strip().upper().endswith("-USD")
+
 
 def fetch_windowed_ma(
     ticker: str,
@@ -82,6 +108,7 @@ def fetch_key_dates_data(
     window: int = DEFAULT_WINDOW,
     end_date_str: Optional[str] = None,
     sleep_between: float = 0.0,
+    asset_category: Optional[str] = None,
 ) -> dict[int, Optional[float]]:
     """拉所有 horizon 关键日期的窗口平均价。
     返回: {horizon_days: ma_price or None}
@@ -89,6 +116,49 @@ def fetch_key_dates_data(
     # yfinance 可用时一次拉取覆盖全部 horizon 的历史，避免 5 × 11 次网络请求。
     # 这里仅作为加速路径；单次拉取失败或某个窗口数据不足时，仍逐窗口回退到
     # fetch_windowed_ma（Binance / Stooq / Frankfurter 等多源客户端）。
+    is_crypto_asset = asset_category in {"crypto", "crypto_etf"} or _is_crypto_ticker(ticker)
+    if is_crypto_asset:
+        from core.price_client import (
+            _should_use_binance,
+            fetch_binance_history_for_horizons,
+        )
+
+        if _is_crypto_ticker(ticker) and _should_use_binance(ticker):
+            # Binance is the source of truth for known crypto pairs.  In
+            # particular, do not let a malformed yfinance history (for
+            # example UNI-USD around 500D ago) create a false premium.
+            batch = fetch_binance_history_for_horizons(
+                ticker, horizons=horizons, window=window, end_date_str=end_date_str
+            )
+            # If Binance is temporarily unavailable, retain a valid yfinance
+            # batch as a second chance.  Missing Binance windows are never
+            # filled one day at a time or with a current-only quote.
+            if not batch:
+                batch = _fetch_yfinance_history_for_horizons(
+                    ticker=ticker,
+                    horizons=horizons,
+                    window=window,
+                    end_date_str=end_date_str,
+                )
+        else:
+            batch = _fetch_yfinance_history_for_horizons(
+                ticker=ticker,
+                horizons=horizons,
+                window=window,
+                end_date_str=end_date_str,
+            )
+
+        # Crypto registry entries are either covered by the yfinance batch
+        # or by the explicitly supported Binance route in get_close.  Do not
+        # fall back one horizon at a time when the batch is empty/partial:
+        # that creates 11 network calls per missing horizon and can turn one
+        # unavailable coin into a multi-minute snapshot rebuild.
+        min_points = max(3, int((2 * window + 1) * 0.4))
+        return {
+            h: (sum(values) / len(values) if values and len(values) >= min_points else None)
+            for h in horizons
+            for values in [batch.get(h) if batch else None]
+        }
     batch = _fetch_yfinance_history_for_horizons(
         ticker=ticker,
         horizons=horizons,
@@ -96,6 +166,15 @@ def fetch_key_dates_data(
         end_date_str=end_date_str,
     )
     out: dict[int, Optional[float]] = {}
+    if not batch and _is_unsupported_non_yfinance_market(ticker):
+        # yfinance can return a recent quote for some A-share symbols while
+        # refusing all historical ranges.  Retrying every key date through
+        # get_close would issue 55 doomed requests (and unsupported FX pairs
+        # additionally hit a throttled fallback). Before the historical
+        # fallback guard, this could also substitute a current quote. Keep
+        # these horizons unavailable until a real historical source is
+        # configured.
+        return {h: None for h in horizons}
     for h in horizons:
         values = batch.get(h) if batch else None
         if values and len(values) >= max(3, (2 * window + 1) * 0.4):

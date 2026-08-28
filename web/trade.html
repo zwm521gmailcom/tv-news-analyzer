@@ -183,6 +183,7 @@ body { background: var(--bg-primary); color: var(--text-primary); font-family: v
 .detail-metric-value { font-family:var(--font-mono); font-size:19px; font-weight:700; margin-top:5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .detail-metric-value.green { color:var(--green); }
 .detail-metric-value.red { color:var(--red); }
+.detail-metric-sub { color:var(--text-muted); font-size:10px; line-height:1.35; margin-top:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .detail-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 12px; background:var(--bg-card); border:1px solid var(--border-card); border-radius:10px; margin-bottom:12px; }
 .detail-toolbar-label { color:var(--text-muted); font-size:11px; font-weight:700; margin-right:2px; }
 .detail-select { min-width:112px; padding:7px 9px; border:1px solid var(--border); border-radius:7px; background:var(--bg-primary); color:var(--text-primary); font:inherit; font-size:12px; }
@@ -350,7 +351,7 @@ body { background: var(--bg-primary); color: var(--text-primary); font-family: v
 
   <!-- Decisions -->
   <div class="tab-panel" id="panel-decisions">
-    <div class="detail-heading"><div><h2>🧠 决策记录</h2><p>查看 Advisor 的方向、置信度和执行状态</p></div></div>
+    <div class="detail-heading"><div><h2>🧠 决策记录</h2><p data-i18n="trade.decisions_subtitle">推荐开仓才会进入执行队列；持仓建议只是对已有仓位的观察记录</p></div></div>
     <div class="detail-metrics" id="decisionsSummary"></div>
     <div class="detail-toolbar" id="decisionsFilters">
       <span class="detail-toolbar-label">筛选</span>
@@ -365,7 +366,7 @@ body { background: var(--bg-primary); color: var(--text-primary); font-family: v
 
   <!-- Positions -->
   <div class="tab-panel" id="panel-positions">
-    <div class="detail-heading"><div><h2>💼 持仓监控</h2><p>当前仓位、价格变化和风险暴露集中查看</p></div></div>
+    <div class="detail-heading"><div><h2>💼 持仓监控</h2><p>当前持仓只由本轮最新推荐开仓决策生成；历史记录仅用于审计和复盘</p></div></div>
     <div class="detail-metrics" id="positionsSummary"></div>
     <div class="detail-toolbar" id="positionsFilters">
       <span class="detail-toolbar-label">筛选</span>

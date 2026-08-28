@@ -1,9 +1,9 @@
 """
-Trade Closer — AI 角色 3 (每 6h 跑)
+Trade Closer — 角色 3 风控扫描器 (每 6h 跑)
 
-读 open positions + 最新 4 period insight
-→ AI 评估每个 position (hold / close)
-→ 持仓到期 / 强平条件 → 强制 close
+读 open positions + 当前价格
+→ 检查价格与硬风控
+→ 止损 / 锁利 / 价格异常 → close
 → 写 trade_history + UPDATE position
 → 触发 Summarizer
 """
@@ -22,11 +22,12 @@ from core.ticker_mapping import canonical_ticker
 from pipeline.global_narrative import _minimax_request, _extract_json
 from pipeline.period_insights import get_period_insight, PERIODS
 from pipeline.trade_summarizer import summarize_position
+from core.time_utils import today_shanghai
 
 logger = logging.getLogger(__name__)
 
 
-# ── 强制平仓条件 ──────────────────────────────────────────
+# ── 硬风控条件 ───────────────────────────────────────────
 
 HORIZON_DAYS = {"daily": 1, "3day": 3, "weekly": 7, "monthly": 30}
 # 注意: 浮盈/止损阈值已改为 horizon-aware (v1.2.2+), 见 config.settings.PROFIT_LOCK_BY_HORIZON / STOP_LOSS_BY_HORIZON
@@ -45,13 +46,13 @@ def _horizon_thresholds(horizon: str) -> tuple[float, float]:
 
 
 def _now_date() -> str:
-    return time.strftime("%Y-%m-%d", time.localtime(time.time() + 8 * 3600))
+    return today_shanghai()
 
 
-def _days_held(entry_date: str) -> int:
+def _days_held(entry_date: str, as_of_date: Optional[str] = None) -> int:
     try:
         d1 = datetime.strptime(entry_date, "%Y-%m-%d")
-        d2 = datetime.strptime(_now_date(), "%Y-%m-%d")
+        d2 = datetime.strptime(as_of_date or _now_date(), "%Y-%m-%d")
         return (d2 - d1).days
     except Exception:
         return 0
@@ -66,12 +67,11 @@ def _unrealized_pnl_pct(direction: str, entry_price: float, current_price: float
         return (entry_price - current_price) / entry_price * 100
 
 
-def _should_force_close(position: dict, current_price: float) -> tuple[bool, str]:
-    """硬条件: 不需要 AI 决定，直接 close (v1.2.2+: horizon-aware)"""
+def _should_force_close(
+    position: dict, current_price: float, as_of_date: Optional[str] = None,
+) -> tuple[bool, str]:
+    """检查硬风控；horizon 只提供阈值上下文，不触发到期平仓。"""
     horizon = position.get("horizon") or "daily"
-    days = _days_held(position["entry_date"])
-    if days >= HORIZON_DAYS.get(horizon, 1):
-        return True, f"持仓 {days}d ≥ horizon={horizon} ({HORIZON_DAYS.get(horizon, 1)}d)"
 
     profit_lock, stop_loss = _horizon_thresholds(horizon)
     pnl_pct = _unrealized_pnl_pct(position["direction"], position["entry_price"], current_price)
@@ -106,7 +106,9 @@ async def _read_open_positions_with_horizon() -> list[dict]:
         return []
 
 
-# ── AI 评估 ─────────────────────────────────────────────
+# ── 旧版 AI 评估兼容函数 ──────────────────────────────────
+# 保留解析入口供历史调用与测试使用；run_review_cycle 不再调用它，也不
+# 允许它改变持仓状态。正常持仓调整由 Advisor 日决策负责。
 
 def _build_closer_prompt(positions_with_price: list[dict], insights_ctx: dict) -> str:
     pos_lines = []
@@ -126,15 +128,15 @@ def _build_closer_prompt(positions_with_price: list[dict], insights_ctx: dict) -
         d = insights_ctx[period]
         ins_lines.append(f"- {PERIODS[period]['label']} ({d['news_count']} 条, {d['trend']}): {d['summary'][:200]}")
 
-    return f"""你是 AI 自主交易代理的 Closer。对每个 open position 评估：hold / close / trim。
+    return f"""你是 AI 自主交易代理的 Closer。此输出仅供观察，不得直接改变持仓。
 
 【硬规则】
 1. AI 看到的是最新 4 period insight（已经包含时间戳）
 2. 引用具体数字/价格时，锚定到具体新闻时间
-3. 持仓 <= 2 天：除非有强反转信号，否则 hold
-4. 持仓接近 horizon（如 daily=1d, 3day=3d, weekly=7d, monthly=30d）：倾向 close
-5. 浮盈 > 20% 或 浮亏 < -10%：自动 close（无需你决定）
-6. close 决策需要明确"为什么"，什么事件触发了逻辑反转
+3. 正常 hold/close 以 Advisor 最新日决策为唯一依据
+4. horizon 是参考周期，不代表自动到期平仓
+5. 浮盈/浮亏是否触发硬风控由程序计算，不由你决定
+6. 若仅做观察，close 也不能直接改变持仓
 
 【当前 Open Positions】
 {chr(10).join(pos_lines) if pos_lines else '（无）'}
@@ -150,7 +152,7 @@ def _build_closer_prompt(positions_with_price: list[dict], insights_ctx: dict) -
       "ticker": "BTC-USD",
       "current_price": 78200,
       "unrealized_pnl_pct": 5.2,
-      "action": "hold" | "close" | "trim",
+      "action": "hold" | "close",
       "confidence": 0.85,
       "reasoning": "持仓 3 天盈利 5%，3day insight 仍支撑 long 逻辑"
     }}
@@ -181,9 +183,10 @@ async def _ai_review(positions_with_price: list[dict], insights_ctx: dict) -> di
 # ── 平仓执行 ─────────────────────────────────────────────
 
 async def _close_position(
-    position: dict, current_price: float, reason: str
-) -> int:
-    """写 trade_history + UPDATE trade_positions → closed。返回 history position_id (= position_id)"""
+    position: dict, current_price: float, reason: str,
+    exit_date: Optional[str] = None, event_timestamp: Optional[int] = None,
+) -> Optional[int]:
+    """写 trade_history + UPDATE position；已关闭仓位返回 None。"""
     direction = position["direction"]
     entry_price = float(position["entry_price"])
     qty = float(position["quantity_usd"])
@@ -192,10 +195,21 @@ async def _close_position(
     else:
         pnl = (entry_price - current_price) * (qty / entry_price)
     pnl_pct = _unrealized_pnl_pct(direction, entry_price, current_price)
-    held_days = _days_held(position["entry_date"])
-    exit_date = _now_date()
+    exit_date = exit_date or _now_date()
+    held_days = _days_held(position["entry_date"], as_of_date=exit_date)
+    write_timestamp = int(event_timestamp if event_timestamp is not None else time.time())
 
     async with get_db() as db:
+        # Daily Advisor and the 6h risk scan have independent locks. Check
+        # inside the same DB operation so a concurrent close is idempotent.
+        cur = await db.execute(
+            "SELECT current_status FROM trade_positions WHERE id = ?",
+            (position["id"],),
+        )
+        status_row = await cur.fetchone()
+        if not status_row or status_row[0] != "open":
+            return None
+
         # 1. 写 trade_history
         await db.execute(
             """INSERT OR REPLACE INTO trade_history
@@ -206,17 +220,19 @@ async def _close_position(
             (
                 position["id"], position["ticker"], direction, entry_price, current_price,
                 position["entry_date"], exit_date, qty, pnl, pnl_pct, held_days,
-                int(time.time()),
+                write_timestamp,
             ),
         )
         # 2. UPDATE trade_positions
-        await db.execute(
+        cur = await db.execute(
             """UPDATE trade_positions
                SET current_status='closed', exit_price=?, exit_date=?, exit_reason=?,
                    realized_pnl=?, realized_pnl_pct=?, closed_at=?
-               WHERE id=?""",
-            (current_price, exit_date, reason, pnl, pnl_pct, int(time.time()), position["id"]),
+               WHERE id=? AND current_status='open'""",
+            (current_price, exit_date, reason, pnl, pnl_pct, write_timestamp, position["id"]),
         )
+        if cur.rowcount != 1:
+            return None
         # 3. 找最近一条对应 decision 标 executed 已平仓
         if position.get("decision_id"):
             # 不修改 decision 状态（它已经是 executed）
@@ -227,14 +243,19 @@ async def _close_position(
 
 # ── 主入口 ────────────────────────────────────────────────
 
-async def run_review_cycle() -> dict:
+async def run_review_cycle(
+    review_date: Optional[str] = None,
+    insights_as_of_date: Optional[str] = None,
+    event_timestamp: Optional[int] = None,
+) -> dict:
     """
-    每 6h 跑的 review + close cycle。
+    每 6h 跑的硬风控扫描 cycle。
     Returns: {"ok", "open_count", "reviewed", "closed", "details"}
     """
     if is_ai_paused():
         return {"ok": False, "error": "AI_PAUSED", "open_count": 0, "reviewed": 0, "closed": 0}
 
+    review_date = review_date or _now_date()
     positions = await _read_open_positions_with_horizon()
     if not positions:
         return {"ok": True, "open_count": 0, "reviewed": 0, "closed": 0, "details": []}
@@ -246,7 +267,7 @@ async def run_review_cycle() -> dict:
         # Legacy positions may still contain ETH / ETHUSD.  Normalize before
         # routing to price_client so crypto fallback sources can resolve them.
         lookup_ticker = canonical_ticker(p["ticker"])
-        cur_price = get_close(lookup_ticker, _now_date())
+        cur_price = get_close(lookup_ticker, review_date)
         if cur_price is None or cur_price <= 0:
             # 缺价时保留 open，但必须让调度器和 UI 看见降级状态。
             logger.warning("Closer: no price for %s, skip", p["ticker"])
@@ -266,62 +287,41 @@ async def run_review_cycle() -> dict:
             "details": [],
         }
 
-    # 2. 拉最新 4 period insight (advisor 已经用过缓存)
-    insights_ctx = {}
-    for period in ["daily", "3day", "weekly", "monthly"]:
-        try:
-            ins = await get_period_insight(period, force_regenerate=False)
-            if ins.get("ok"):
-                insights_ctx[period] = {
-                    "summary": ins.get("summary", "")[:400],
-                    "trend": ins.get("trend", "mixed"),
-                    "news_count": ins.get("news_count", 0),
-                }
-        except Exception:
-            pass
-
-    # 3. AI 评估
-    ai_result = await _ai_review(positions_with_price, insights_ctx)
-    ai_review_failed = (
-        not isinstance(ai_result, dict)
-        or not isinstance(ai_result.get("reviews"), list)
-        or not ai_result.get("reviews")
-    )
-    reviews_by_id = {
-        r.get("position_id"): r
-        for r in (ai_result.get("reviews", []) if isinstance(ai_result, dict) else [])
-        if isinstance(r, dict)
-    }
-
-    # 4. 合并: AI 评估 + 硬条件 + 写 trade_history
+    # 2. 只检查硬风控。正常 hold/close 必须来自 Advisor 日决策；
+    # Closer 不再调用 AI，也不再把 horizon 到期当成平仓信号。
     results = []
     n_closed = 0
     for p in positions_with_price:
         pid = p["id"]
-        ai_review = reviews_by_id.get(pid, {})
-        ai_action = ai_review.get("action", "hold")
-        ai_reason = ai_review.get("reasoning", "")
-
-        # 检查硬条件（更优先）
-        force, force_reason = _should_force_close(p, p["current_price"])
+        force, force_reason = _should_force_close(
+            p, p["current_price"], as_of_date=review_date,
+        )
         if force:
             final_action = "close"
             final_reason = force_reason
-        elif ai_action == "close":
-            final_action = "close"
-            final_reason = ai_reason or "AI 评估"
         else:
-            final_action = "hold"  # 不需要任何操作
             results.append({
                 "position_id": pid, "ticker": p["ticker"],
-                "action": "hold", "reason": ai_reason[:80],
+                "action": "hold", "reason": "hard_risk_clear",
             })
             continue
 
         # 执行 close
         if final_action == "close":
             try:
-                history_pid = await _close_position(p, p["current_price"], final_reason[:100])
+                history_pid = await _close_position(
+                    p,
+                    p["current_price"],
+                    final_reason[:100],
+                    exit_date=review_date,
+                    event_timestamp=event_timestamp,
+                )
+                if history_pid is None:
+                    results.append({
+                        "position_id": pid, "ticker": p["ticker"],
+                        "action": "skipped", "reason": "position_closed_concurrently",
+                    })
+                    continue
                 n_closed += 1
                 results.append({
                     "position_id": pid, "ticker": p["ticker"],
@@ -340,9 +340,9 @@ async def run_review_cycle() -> dict:
                     "action": "error", "error": str(e),
                 })
 
-    degraded_error = "ai_review_failed" if ai_review_failed else ("price_unavailable" if skipped_position_ids else None)
+    degraded_error = "price_unavailable" if skipped_position_ids else None
     return {
-        "ok": not skipped_position_ids and not ai_review_failed,
+        "ok": not skipped_position_ids,
         **({"error": degraded_error} if degraded_error else {}),
         **({"skipped_position_ids": skipped_position_ids} if skipped_position_ids else {}),
         "open_count": len(positions),

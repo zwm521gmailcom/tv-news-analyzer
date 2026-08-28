@@ -33,6 +33,7 @@ backups/pre_restore_*
 # 日志（运行时产生，可能含敏感 URL/cookie）
 logs/*.log
 logs/*.pid
+logs/*.lock
 logs/backfill.log
 !logs/.gitkeep
 

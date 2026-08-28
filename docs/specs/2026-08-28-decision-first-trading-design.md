@@ -27,6 +27,7 @@
 
 - 不删除既有决策、持仓或成交历史。
 - 每次平仓保留 `trade_history`，并在 `exit_reason` 中区分 `advisor_decision` 与硬风控原因。
+- 每条持仓建议应用完成后，将 `trade_decisions.status` 标记为 `executed`，并写入 `executed_position_id`；未能应用的建议标记为 `skipped` 或 `failed`。
 - 同一决策重复重跑必须幂等，不得重复创建 position 或 history。
 - Advisor 的持有建议必须关联当前 `position_id`；仓位已关闭时不写入新的有效持有建议。
 

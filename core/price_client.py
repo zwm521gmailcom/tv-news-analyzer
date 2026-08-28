@@ -154,9 +154,10 @@ def _fetch_yfinance(ticker: str, date_str: str) -> Optional[float]:
     """
     Fetch daily close from yfinance. Returns ``None`` on any failure.
 
-    Mirrors the legacy ``core.yfinance_client.get_close`` semantics:
-    if the requested date is in the future or weekend, fall back to the
-    most recent available trading day's close.
+    For a recent weekend/holiday request, fetch a bounded window and select
+    the latest close on or before the requested date.  Never fall back to a
+    current quote for a historical date; that would leak future information
+    into replay and long-horizon calculations.
     """
     try:
         import yfinance as yf  # lazy: keep yfinance as optional dep
@@ -166,17 +167,39 @@ def _fetch_yfinance(ticker: str, date_str: str) -> Optional[float]:
 
     try:
         t = yf.Ticker(ticker)
-        end_date = (datetime.strptime(date_str, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
-        hist = t.history(start=date_str, end=end_date, auto_adjust=False)
-        if hist is not None and not hist.empty:
-            price = float(hist["Close"].iloc[-1])
-        else:
-            # Future date / weekend — fall back to latest
-            hist = t.history(period="5d", auto_adjust=False)
-            if hist is None or hist.empty:
-                logger.warning("price_client: yfinance no data for %s (date=%s)", ticker, date_str)
-                return None
-            price = float(hist["Close"].iloc[-1])
+        requested_date = datetime.strptime(date_str, "%Y-%m-%d").date()
+        today = datetime.now(timezone(timedelta(hours=8))).date()
+        is_recent = today - timedelta(days=7) <= requested_date <= today
+        start_date = requested_date - timedelta(days=7) if is_recent else requested_date
+        end_date = (requested_date + timedelta(days=1)).strftime("%Y-%m-%d")
+        hist = t.history(
+            start=start_date.strftime("%Y-%m-%d"),
+            end=end_date,
+            auto_adjust=False,
+        )
+        if hist is None or hist.empty:
+            logger.warning("price_client: yfinance no data for %s (date=%s)", ticker, date_str)
+            return None
+
+        eligible = []
+        for index, close in hist["Close"].items():
+            try:
+                index_date = index.date() if hasattr(index, "date") else datetime.strptime(
+                    str(index)[:10], "%Y-%m-%d"
+                ).date()
+                value = float(close)
+            except (TypeError, ValueError):
+                continue
+            if index_date <= requested_date and value > 0:
+                eligible.append(value)
+        if not eligible:
+            logger.warning(
+                "price_client: yfinance no close on or before %s for %s",
+                date_str,
+                ticker,
+            )
+            return None
+        price = eligible[-1]
     except Exception as e:
         logger.warning("price_client: yfinance fetch failed for %s: %s", ticker, e)
         return None
@@ -265,6 +288,82 @@ def _fetch_binance(yfinance_ticker: str, date_str: str) -> Optional[float]:
     except (IndexError, TypeError, ValueError):
         logger.warning("price_client: binance malformed kline for %s on %s", symbol, date_str)
         return None
+
+
+def fetch_binance_history_for_horizons(
+    yfinance_ticker: str,
+    horizons: tuple[int, ...],
+    window: int = 5,
+    end_date_str: Optional[str] = None,
+) -> dict[int, list[float]]:
+    """Fetch one Binance daily-candle range and split it into MA windows.
+
+    This is the historical counterpart to :func:`_fetch_binance`.  A single
+    range request avoids both yfinance's occasional crypto symbol corruption
+    and 11 individual HTTP requests per horizon during a 500D rebuild.
+    """
+    symbol = _binance_ticker(yfinance_ticker)
+    if symbol is None or not horizons:
+        return {}
+
+    from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+
+    try:
+        if end_date_str is None:
+            end_dt = _dt.now(_tz(_td(hours=8)))
+        else:
+            end_dt = _dt.strptime(end_date_str, "%Y-%m-%d").replace(
+                tzinfo=_tz(_td(hours=8))
+            )
+        earliest = end_dt - _td(days=max(horizons) + window)
+        latest = end_dt - _td(days=min(horizons) - window)
+        start_ms = int(earliest.astimezone(_tz.utc).timestamp() * 1000)
+        end_ms = int((latest + _td(days=1)).astimezone(_tz.utc).timestamp() * 1000)
+    except (TypeError, ValueError, OverflowError):
+        return {}
+
+    from core.rate_limiter import binance_throttle
+    binance_throttle()
+
+    qs = urllib.parse.urlencode({
+        "symbol": symbol,
+        "interval": "1d",
+        "startTime": start_ms,
+        "endTime": end_ms,
+        "limit": 1000,
+    })
+    url = f"{_BINANCE_BASE}/api/v3/klines?{qs}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "tv-news-analyzer/1.2"})
+        with urllib.request.urlopen(req, timeout=_BINANCE_TIMEOUT_SECS) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        logger.warning("price_client: binance history failed for %s: %s", symbol, e)
+        return {}
+
+    if not isinstance(data, list):
+        return {}
+
+    closes_by_date: dict[str, float] = {}
+    for kline in data:
+        try:
+            day = _dt.fromtimestamp(float(kline[0]) / 1000, tz=_tz.utc).date().isoformat()
+            close = float(kline[4])
+        except (IndexError, TypeError, ValueError, OverflowError):
+            continue
+        if close > 0:
+            closes_by_date[day] = close
+
+    result: dict[int, list[float]] = {}
+    for horizon in horizons:
+        target = end_dt.date() - _td(days=horizon)
+        values: list[float] = []
+        for offset in range(-window, window + 1):
+            day = (target + _td(days=offset)).isoformat()
+            if day in closes_by_date:
+                values.append(closes_by_date[day])
+        result[horizon] = values
+    return result
 
 
 # ── Source: Stooq public CSV ──────────────────────────────────────────────
@@ -709,8 +808,33 @@ def get_close(ticker: str, date_str: Optional[str] = None) -> Optional[float]:
 
     date_str = _resolve_date(date_str)
 
-    # Try yfinance first (covers the long tail of stocks / indices / futures /
-    # FX that yfinance can resolve).
+    # CoinGecko only supplies a current spot price, so it may fill a recent
+    # missing quote but must never be used for an old historical observation.
+    try:
+        requested_date = datetime.strptime(date_str, "%Y-%m-%d").date()
+        today = datetime.now(timezone(timedelta(hours=8))).date()
+        allow_recent_fallback = requested_date >= today - timedelta(days=7)
+    except ValueError:
+        allow_recent_fallback = False
+
+    # Known crypto pairs have a reliable historical source in Binance. Try it
+    # before yfinance so a yfinance miss cannot trigger 55 slow retries per
+    # ticker during long-horizon snapshot generation.
+    if _should_use_binance(ticker):
+        bn_key = _key(ticker, date_str, "binance")
+        now = time.time()
+        with _lock:
+            cached = _cache.get(bn_key)
+            if cached and (now - cached[1]) < _CACHE_TTL_SECS:
+                return cached[0]
+        price = _fetch_binance(ticker, date_str)
+        if price is not None:
+            with _lock:
+                _cache[bn_key] = (price, now)
+            return price
+
+    # Try yfinance for stocks, indices, futures, FX, and as a fallback for
+    # crypto pairs Binance does not cover.
     yf_key = _key(ticker, date_str, "yfinance")
     now = time.time()
     with _lock:
@@ -721,19 +845,9 @@ def get_close(ticker: str, date_str: Optional[str] = None) -> Optional[float]:
     price = _fetch_yfinance(ticker, date_str)
 
     if price is None:
-        # ── 2. Binance (crypto ``-USD`` pairs in our allowlist) ────────────
-        if _should_use_binance(ticker):
-            bn_key = _key(ticker, date_str, "binance")
-            with _lock:
-                cached = _cache.get(bn_key)
-                if cached and (now - cached[1]) < _CACHE_TTL_SECS:
-                    return cached[0]
-            price = _fetch_binance(ticker, date_str)
-            if price is not None:
-                with _lock:
-                    _cache[bn_key] = (price, now)
-                return price
-            # Binance failed for a known crypto → fall through to CoinGecko.
+        # Binance failed for a known crypto, or yfinance failed for a crypto
+        # that Binance does not cover → CoinGecko is current-only.
+        if allow_recent_fallback and _should_use_coingecko(ticker):
             cg_key = _key(ticker, date_str, "coingecko")
             with _lock:
                 cached = _cache.get(cg_key)

@@ -130,8 +130,8 @@ class ShouldForceCloseHorizonTest(unittest.TestCase):
         self.assertFalse(force)
         self.assertEqual(reason, "")
 
-    def test_monthly_expired_holding_days(self):
-        """monthly + days=30 → 持仓到期触发（HORIZON_DAYS["monthly"]=30）"""
+    def test_monthly_expired_holding_days_does_not_force_close(self):
+        """horizon 只描述决策周期，不能单独触发平仓。"""
         from pipeline.trade_closer import _should_force_close, HORIZON_DAYS
         # 计算 30 天前的日期 (today - 30 天)
         from datetime import datetime, timedelta
@@ -140,9 +140,8 @@ class ShouldForceCloseHorizonTest(unittest.TestCase):
         entry_30d_ago = (d - timedelta(days=HORIZON_DAYS["monthly"])).strftime("%Y-%m-%d")
         pos = self._make_position("monthly", 0.0, entry_date=entry_30d_ago)
         force, reason = _should_force_close(pos, pos["entry_price"])
-        self.assertTrue(force)
-        self.assertIn("monthly", reason)
-        self.assertIn("30d", reason)
+        self.assertFalse(force)
+        self.assertEqual(reason, "")
 
     def test_reason_contains_horizon_name_for_lock(self):
         """weekly + pnl_pct=45% → reason 同时含 'weekly' 与 '锁利'"""

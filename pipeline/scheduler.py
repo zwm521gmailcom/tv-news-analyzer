@@ -8,6 +8,30 @@ from core.cookie_manager import CookieManager
 from pipeline.orchestrator import Orchestrator
 from display.console import ConsoleDisplay
 
+PREMIUM_SNAPSHOT_DAYS = 500
+PREMIUM_SNAPSHOT_RETRY_INTERVAL_SECONDS = 10 * 60
+PREMIUM_SNAPSHOT_MAX_ATTEMPTS = 3
+
+
+def premium_snapshot_due(
+    *,
+    now: int,
+    current_hour: int,
+    current_minute: int,
+    today: str,
+    last_success_date: Optional[str],
+    last_attempt_at: int,
+    attempt_count: int,
+) -> bool:
+    """Whether the bounded 03:30 snapshot window should run now."""
+    if current_hour != 3 or current_minute < 30:
+        return False
+    if last_success_date == today:
+        return False
+    if attempt_count >= PREMIUM_SNAPSHOT_MAX_ATTEMPTS:
+        return False
+    return last_attempt_at <= 0 or now - last_attempt_at >= PREMIUM_SNAPSHOT_RETRY_INTERVAL_SECONDS
+
 
 def _result_status(result: dict) -> tuple[str, str]:
     """Convert a cycle result into the persisted monitoring status."""
@@ -159,6 +183,9 @@ class Scheduler:
         last_trade_advisor_date = None  # 上次跑 AI 自主交易 Advisor 的日期
         last_reflector_date = None  # 上次跑 AI 自我反思的日期
         last_premium_snapshot_date = None  # 上次跑资产溢价 snapshot 的日期
+        premium_snapshot_attempt_date = None
+        premium_snapshot_last_attempt_at = 0
+        premium_snapshot_attempts = 0
 
         from config import settings as _settings
         reflector_hour = int(getattr(_settings, "TRADE_REFLECTOR_HOUR", 23))
@@ -168,6 +195,12 @@ class Scheduler:
             now = int(time.time())
             today_str = time.strftime("%Y-%m-%d", time.localtime(now))
             current_hour = int(time.strftime("%H", time.localtime(now)))
+            current_minute = int(time.strftime("%M", time.localtime(now)))
+
+            if premium_snapshot_attempt_date != today_str:
+                premium_snapshot_attempt_date = today_str
+                premium_snapshot_last_attempt_at = 0
+                premium_snapshot_attempts = 0
 
             # 每 6 小时跑全局叙事 + AI 持仓 Review
             if now - last_global_run >= 6 * 3600:
@@ -228,25 +261,47 @@ class Scheduler:
                         _record_run("trade_daily", "fail", str(e), duration_ms=int((time.monotonic() - _td_t0) * 1000))
                     last_trade_advisor_date = today_str
 
-            # v1.2.4+: 每天 03:30 跑资产溢价 snapshot（5 个关键周期，赶在 04:00 period_insights 之前有完整数据）
-            if current_hour == 3 and time.localtime(now).tm_min >= 30 and last_premium_snapshot_date != today_str:
-                print(f"[Scheduler] 触发资产溢价 snapshot（每天 03:30 例行，200/300/365/400/500 天）...")
+            # v1.2.4+: 03:30 起最多尝试 3 次，每次间隔 10 分钟；失败不
+            # 覆盖旧快照，也不把当天标记为成功，避免一次网络抖动静默跳过整天。
+            if premium_snapshot_due(
+                now=now,
+                current_hour=current_hour,
+                current_minute=current_minute,
+                today=today_str,
+                last_success_date=last_premium_snapshot_date,
+                last_attempt_at=premium_snapshot_last_attempt_at,
+                attempt_count=premium_snapshot_attempts,
+            ):
+                premium_snapshot_attempts += 1
+                premium_snapshot_last_attempt_at = now
+                print(
+                    f"[Scheduler] 触发资产溢价 snapshot（03:30 例行，第 {premium_snapshot_attempts}/"
+                    f"{PREMIUM_SNAPSHOT_MAX_ATTEMPTS} 次，200/300/365/400/500 天）..."
+                )
                 _ps_t0 = time.monotonic()
                 try:
                     from scripts.build_premium_snapshot import main_async as premium_main_async
                     import argparse
                     from types import SimpleNamespace
                     args = SimpleNamespace(
-                        db=None, category=None, days=500, snapshot_date=None,
+                        db=None, category=None, days=PREMIUM_SNAPSHOT_DAYS, snapshot_date=None,
                         once=True, dry_run=False, no_sleep=True, verbose=False,
                     )
                     ps_result = await premium_main_async(args)
+                    if not isinstance(ps_result, dict):
+                        raise RuntimeError("premium snapshot returned no run report")
+                    if not ps_result.get("published"):
+                        raise RuntimeError(
+                            "premium snapshot not published "
+                            f"(coverage={ps_result.get('total_ok', 0)}, "
+                            f"skipped={ps_result.get('skipped', 0)})"
+                        )
                     print(f"[Scheduler] 资产溢价 snapshot: {ps_result.get('wrote', 0)} 写入 / {ps_result.get('skipped', 0)} 跳过")
+                    last_premium_snapshot_date = today_str
                     _record_run("premium_snapshot", "ok", duration_ms=int((time.monotonic() - _ps_t0) * 1000))
                 except Exception as e:
                     print(f"[Scheduler] 资产溢价 snapshot 失败: {e}")
                     _record_run("premium_snapshot", "fail", str(e), duration_ms=int((time.monotonic() - _ps_t0) * 1000))
-                last_premium_snapshot_date = today_str
 
             # v1.2: 每天 reflector_hour 跑 AI 自我反思
             if current_hour == reflector_hour and last_reflector_date != today_str:

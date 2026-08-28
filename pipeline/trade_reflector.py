@@ -17,6 +17,7 @@ from typing import Optional
 
 from db.database import get_db
 from pipeline.global_narrative import _minimax_request, _extract_json
+from core.time_utils import today_shanghai
 
 logger = logging.getLogger(__name__)
 
@@ -24,18 +25,30 @@ _LOOKBACK_DAYS = 30
 _reflection_lock = threading.Lock()
 
 
-async def _read_recent_trades(days: int = _LOOKBACK_DAYS) -> list[dict]:
+async def _read_recent_trades(days: int = _LOOKBACK_DAYS,
+                              as_of_date: Optional[str] = None) -> list[dict]:
     """读过去 N 天所有 trade_history (含 summary)"""
     try:
         async with get_db() as db:
-            cur = await db.execute(
-                """SELECT position_id, ticker, direction, entry_date, exit_date,
-                          held_days, realized_pnl, realized_pnl_pct,
-                          summary, what_worked, what_didnt, logic_accuracy, tags
-                   FROM trade_history
-                   WHERE exit_date >= date('now', '-{} days')
-                   ORDER BY exit_date DESC""".format(days)
-            )
+            if as_of_date:
+                cur = await db.execute(
+                    """SELECT position_id, ticker, direction, entry_date, exit_date,
+                              held_days, realized_pnl, realized_pnl_pct,
+                              summary, what_worked, what_didnt, logic_accuracy, tags
+                       FROM trade_history
+                       WHERE exit_date >= date(?, '-{} days') AND exit_date <= ?
+                       ORDER BY exit_date DESC""".format(days),
+                    (as_of_date, as_of_date),
+                )
+            else:
+                cur = await db.execute(
+                    """SELECT position_id, ticker, direction, entry_date, exit_date,
+                              held_days, realized_pnl, realized_pnl_pct,
+                              summary, what_worked, what_didnt, logic_accuracy, tags
+                       FROM trade_history
+                       WHERE exit_date >= date('now', '-{} days')
+                       ORDER BY exit_date DESC""".format(days)
+                )
             cols = [d[0] for d in cur.description]
             rows = await cur.fetchall()
         result = []
@@ -155,15 +168,19 @@ def _build_reflector_prompt(stats: dict, trades: list[dict]) -> str:
 只输出 JSON，不要其他文字"""
 
 
-async def _run_reflection_unlocked(adjustment_date: Optional[str] = None) -> dict:
+async def _run_reflection_unlocked(
+    adjustment_date: Optional[str] = None,
+    as_of_date: Optional[str] = None,
+    created_at: Optional[int] = None,
+) -> dict:
     """
     主入口：每日 23:00 跑。
     Returns: {"ok", "adjustment_id", "stats", "adjustments"}
     """
     if not adjustment_date:
-        adjustment_date = time.strftime("%Y-%m-%d", time.localtime(time.time() + 8 * 3600))
+        adjustment_date = today_shanghai()
 
-    trades = await _read_recent_trades()
+    trades = await _read_recent_trades(as_of_date=as_of_date)
     if not trades:
         return {"ok": False, "error": "no_trades_in_30_days", "adjustment_date": adjustment_date}
 
@@ -209,7 +226,7 @@ async def _run_reflection_unlocked(adjustment_date: Optional[str] = None) -> dic
                     json.dumps(adjustments, ensure_ascii=False),
                     json.dumps(confidence_in_patterns, ensure_ascii=False),
                     reasoning,
-                    int(time.time()),
+                    int(created_at if created_at is not None else time.time()),
                 ),
             )
             await db.commit()
@@ -228,10 +245,16 @@ async def _run_reflection_unlocked(adjustment_date: Optional[str] = None) -> dic
     }
 
 
-async def run_reflection(adjustment_date: Optional[str] = None) -> dict:
+async def run_reflection(adjustment_date: Optional[str] = None,
+                         as_of_date: Optional[str] = None,
+                         created_at: Optional[int] = None) -> dict:
     if not _reflection_lock.acquire(blocking=False):
         return {"ok": False, "error": "already_running", "adjustment_date": adjustment_date}
     try:
-        return await _run_reflection_unlocked(adjustment_date=adjustment_date)
+        return await _run_reflection_unlocked(
+            adjustment_date=adjustment_date,
+            as_of_date=as_of_date,
+            created_at=created_at,
+        )
     finally:
         _reflection_lock.release()

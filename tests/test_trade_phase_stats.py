@@ -2,7 +2,7 @@
 Tests for /api/trade/phase_stats endpoint (v1.3).
 
 覆盖：
-- 端点存在 + ok=True + 5 个 roles + alert
+- 端点存在 + ok=True + 6 个 scheduler roles + alert
 - system_state 写入 fake 行后正确解析
 - alert 状态切换
 - 从未运行的 role 返回 status='never_run'
@@ -47,10 +47,10 @@ class PhaseStatsApiTest(unittest.TestCase):
         self.assertTrue(j["ok"])
         self.assertIn("roles", j)
         self.assertIn("alert", j)
-        # 5 个 role 都存在
+        # 5 个 AI role + 资产溢价快照都存在
         expected_roles = {
             "global_narrative", "review", "period_insights",
-            "trade_daily", "trade_reflector",
+            "trade_daily", "trade_reflector", "premium_snapshot",
         }
         self.assertEqual(set(j["roles"].keys()), expected_roles)
 
@@ -157,6 +157,31 @@ class PhaseStatsApiTest(unittest.TestCase):
         resp = self.client.get("/api/trade/phase_stats")
         j = resp.get_json()
         self.assertFalse(j["alert"]["active"])
+
+    def test_phase_stats_exposes_premium_snapshot_failure(self):
+        """资产溢价快照失败不能只触发全局告警，必须显示具体角色和原因。"""
+        ts = int(time.time())
+        with sqlite3.connect(self.db_path, timeout=5) as conn:
+            for key, value in (
+                ("last_run_premium_snapshot_at", str(ts)),
+                ("last_run_premium_snapshot_status", "fail"),
+                ("last_run_premium_snapshot_fail_count", "9"),
+                ("last_run_premium_snapshot_error_msg", "coverage below 80%"),
+                ("last_run_alert", "1"),
+            ):
+                conn.execute(
+                    "INSERT INTO system_state (key, value, updated_at) VALUES (?, ?, ?)",
+                    (key, value, ts),
+                )
+            conn.commit()
+
+        resp = self.client.get("/api/trade/phase_stats")
+        j = resp.get_json()
+        snapshot = j["roles"]["premium_snapshot"]
+        self.assertEqual(snapshot["status"], "fail")
+        self.assertEqual(snapshot["fail_count"], 9)
+        self.assertEqual(snapshot["error_msg"], "coverage below 80%")
+        self.assertTrue(j["alert"]["active"])
 
     def test_phase_stats_handles_stale_keys(self):
         """不相关的 system_state key 不会污染 roles 输出"""

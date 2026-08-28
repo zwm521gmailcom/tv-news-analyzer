@@ -171,6 +171,14 @@ class TradeAiParsingTest(unittest.TestCase):
         settings.DB_PATH = tmp_db
         try:
             asyncio.run(init_db())
+            with sqlite3.connect(tmp_db) as conn:
+                conn.execute(
+                    """INSERT INTO trade_positions
+                       (id, ticker, direction, entry_price, entry_date,
+                        quantity_usd, current_status, created_at)
+                       VALUES (7, 'BTC-USD', 'long', 50000, '2026-08-24', 100, 'open', 1)"""
+                )
+                conn.commit()
 
             # 构造一份 holding_advice（11 列核心 NOT NULL 列）
             ai_payload = {

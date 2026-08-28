@@ -84,7 +84,7 @@ class PremiumSummaryApiTest(unittest.TestCase):
         self.assertTrue(j["empty"])
         self.assertIsNone(j["summary"])
 
-    def test_countries_are_derived_only_from_latest_monitored_snapshot(self):
+    def test_countries_describe_registry_and_expose_live_coverage(self):
         now = int(time.time())
         _seed_asset_premium(self.db_path, [
             {"snapshot_at": now, "ticker": "000300.SS", "category": "stock_index",
@@ -92,10 +92,45 @@ class PremiumSummaryApiTest(unittest.TestCase):
             {"snapshot_at": now, "ticker": "SPY", "category": "stock_etf",
              "current_price": 100, "ma_500": 90, "premium_pct_ma500": 11.11},
         ])
-        j = self.client.get("/api/premium/countries").get_json()
+        import web.server as srv
+        registry = {
+            "000300.SS": {"ticker": "000300.SS", "category": "stock_index", "country": "中国"},
+            "SPY": {"ticker": "SPY", "category": "stock_etf", "country": "美国"},
+            "MISSING": {"ticker": "MISSING", "category": "stock_etf", "country": "中国"},
+        }
+        with patch.object(srv, "_premium_asset_metadata", return_value=registry):
+            j = self.client.get("/api/premium/countries").get_json()
         self.assertTrue(j["ok"])
         self.assertEqual({item["country"] for item in j["items"]}, {"中国", "美国"})
-        self.assertEqual({item["count"] for item in j["items"]}, {1})
+        counts = {item["country"]: item for item in j["items"]}
+        self.assertEqual(counts["中国"]["count"], 2)
+        self.assertEqual(counts["中国"]["available_count"], 1)
+        self.assertEqual(counts["美国"]["count"], 1)
+        self.assertEqual(j["total_monitored"], 3)
+        self.assertEqual(j["total_available"], 2)
+
+    def test_countries_ignore_stale_rows_even_when_snapshot_is_sparse(self):
+        now = int(time.time())
+        _seed_asset_premium(self.db_path, [
+            {"snapshot_at": now, "ticker": "000300.SS", "category": "stock_index",
+             "current_price": 100, "ma_500": 90, "premium_pct_ma500": 11.11},
+            {"snapshot_at": now, "ticker": "SPY", "category": "stock_etf",
+             "current_price": 100, "ma_500": 90, "premium_pct_ma500": 11.11},
+            {"snapshot_at": now, "ticker": "OLD-UNIVERSE", "category": "energy",
+             "current_price": 200, "ma_500": 100, "premium_pct_ma500": 100.0},
+        ])
+        import web.server as srv
+        registry = {
+            "000300.SS": {"ticker": "000300.SS", "category": "stock_index", "country": "中国"},
+            "SPY": {"ticker": "SPY", "category": "stock_etf", "country": "美国"},
+            "MISSING": {"ticker": "MISSING", "category": "stock_etf", "country": "中国"},
+        }
+        with patch.object(srv, "_premium_asset_metadata", return_value=registry):
+            j = self.client.get("/api/premium/countries").get_json()
+        counts = {item["country"]: item for item in j["items"]}
+        self.assertEqual(j["total_available"], 2)
+        self.assertEqual(counts["中国"]["available_count"], 1)
+        self.assertEqual(counts["美国"]["available_count"], 1)
 
     def test_summary_country_filter_changes_all_summary_counts(self):
         now = int(time.time())
@@ -126,8 +161,25 @@ class PremiumSummaryApiTest(unittest.TestCase):
         } for i in range(7)])
 
         j = self.client.get("/api/premium/summary").get_json()
-
         self.assertEqual(j["totals"]["all"], len(registry))
+
+    def test_summary_excludes_stale_rows_when_current_snapshot_is_sparse(self):
+        now = int(time.time())
+        registry = {
+            "CURRENT": {"ticker": "CURRENT", "category": "energy", "country": "美国"},
+            "MISSING-1": {"ticker": "MISSING-1", "category": "energy", "country": "美国"},
+            "MISSING-2": {"ticker": "MISSING-2", "category": "energy", "country": "美国"},
+        }
+        _seed_asset_premium(self.db_path, [
+            {"snapshot_at": now, "ticker": "CURRENT", "category": "energy",
+             "current_price": 100, "ma_500": 90, "premium_pct_ma500": 11.11},
+            {"snapshot_at": now, "ticker": "OLD-UNIVERSE", "category": "energy",
+             "current_price": 200, "ma_500": 100, "premium_pct_ma500": 100.0},
+        ])
+        import web.server as srv
+        with patch.object(srv, "_premium_asset_metadata", return_value=registry):
+            j = self.client.get("/api/premium/summary").get_json()
+        self.assertEqual(j["totals"]["all"], 1)
 
     def test_heatmap_country_filter_keeps_category_buckets_linked(self):
         now = int(time.time())
@@ -161,10 +213,23 @@ class PremiumSummaryApiTest(unittest.TestCase):
             {"snapshot_at": now, "ticker": "NEW-USD", "category": "crypto",
              "current_price": 1.0, "ma_500": None, "premium_pct_ma500": None},
         ])
-        j = self.client.get("/api/premium/summary").get_json()
+        import web.server as srv
+        registry = {
+            ticker: {"ticker": ticker, "category": category, "country": "美国", "name_zh": name}
+            for ticker, category, name in (
+                ("BTC-USD", "crypto", "比特币"),
+                ("ETH-USD", "crypto", "以太坊"),
+                ("GC=F", "commodity", "黄金期货"),
+                ("CL=F", "commodity", "WTI原油期货"),
+                ("NEW-USD", "crypto", "测试资产"),
+            )
+        }
+        with patch.object(srv, "_premium_asset_metadata", return_value=registry):
+            j = self.client.get("/api/premium/summary").get_json()
         self.assertTrue(j["ok"])
         t = j["totals"]
         self.assertEqual(t["all"], 5)
+        self.assertGreaterEqual(t["registered"], t["all"])
         self.assertEqual(t["overvalued"], 2)
         self.assertEqual(t["undervalued"], 2)
         self.assertEqual(t["neutral"], 1)
@@ -211,7 +276,13 @@ class PremiumSummaryApiTest(unittest.TestCase):
             {"snapshot_at": now, "ticker": "AAPL", "category": "stock",
              "current_price": 200, "ma_500": 180, "premium_pct_ma500": 11.11},
         ])
-        j = self.client.get("/api/premium/summary").get_json()
+        import web.server as srv
+        registry = {
+            ticker: {"ticker": ticker, "category": category, "country": "美国"}
+            for ticker, category in (("BTC-USD", "crypto"), ("ETH-USD", "crypto"), ("AAPL", "stock"))
+        }
+        with patch.object(srv, "_premium_asset_metadata", return_value=registry):
+            j = self.client.get("/api/premium/summary").get_json()
         cat = j["by_category"]
         self.assertEqual(cat["crypto"]["count"], 2)
         self.assertEqual(cat["crypto"]["overvalued"], 1)
@@ -393,8 +464,8 @@ class PremiumByCategoryApiTest(unittest.TestCase):
         self.assertIn("000300.SS", {item["ticker"] for item in j["items"]})
         self.assertNotIn("SPY", {item["ticker"] for item in j["items"]})
 
-    def test_country_filtered_detail_uses_latest_snapshot_scope(self):
-        """国家筛选的明细不能把注册表中缺少当前快照的资产补回来。"""
+    def test_country_filtered_detail_keeps_registry_assets_and_marks_missing(self):
+        """国家筛选的明细保留监控清单资产，并标记没有当前行情的行。"""
         now = int(time.time())
         _seed_asset_premium(self.db_path, [
             {"snapshot_at": now, "ticker": "000300.SS", "category": "stock_index",
@@ -411,8 +482,12 @@ class PremiumByCategoryApiTest(unittest.TestCase):
         with patch.object(srv, "_premium_asset_metadata", return_value=registry):
             j = self.client.get("/api/premium/by_category?category=all&limit=all&country=%E4%B8%AD%E5%9B%BD").get_json()
         self.assertTrue(j["ok"])
-        self.assertEqual(j["count"], 1)
-        self.assertEqual([item["ticker"] for item in j["items"]], ["000300.SS"])
+        self.assertEqual(j["count"], 2)
+        self.assertEqual(j["available_count"], 1)
+        self.assertEqual(j["missing_count"], 1)
+        self.assertEqual({item["ticker"] for item in j["items"]}, {"000300.SS", "ASHR"})
+        missing = next(item for item in j["items"] if item["ticker"] == "ASHR")
+        self.assertEqual(missing["data_quality"], "unavailable")
 
     def test_country_heatmap_total_matches_latest_snapshot_scope(self):
         """国家筛选下热图 total 应与当前快照条数一致，而不是注册表条数。"""

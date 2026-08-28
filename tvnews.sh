@@ -44,6 +44,7 @@ resolve_python_bin() {
 
   local candidate
   local candidates=(
+    "$ROOT_DIR/venv/bin/python3"
     "/opt/homebrew/bin/python3"
     "/usr/local/bin/python3"
     "$(command -v python3 || true)"
@@ -71,12 +72,87 @@ is_running() {
   [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
 }
 
+process_command() {
+  local pid="${1:-}"
+  ps -p "$pid" -o command= 2>/dev/null | sed -e 's/^[[:space:]]*//'
+}
+
+pid_matches_script() {
+  local pid="${1:-}"
+  local script="${2:-}"
+  [[ -n "$pid" && -n "$script" ]] || return 1
+  is_running "$pid" || return 1
+  [[ "$(process_command "$pid")" == *"$script"* ]]
+}
+
+is_current_process_ancestor() {
+  local candidate="${1:-}"
+  local probe="$$"
+  while [[ "$probe" =~ ^[0-9]+$ && "$probe" -gt 1 ]]; do
+    [[ "$probe" == "$candidate" ]] && return 0
+    probe="$(ps -p "$probe" -o ppid= 2>/dev/null | tr -d '[:space:]')"
+  done
+  return 1
+}
+
+# Find workers by their exact project script path instead of trusting a screen
+# session or a stale/reused pid file.  A screen/login wrapper is intentionally
+# included: it also has to be stopped when it outlives the process manager.
+project_process_pids() {
+  local script="$1"
+  local pid state command
+  while read -r pid state command; do
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    [[ "$pid" == "$$" ]] && continue
+    [[ "$state" == Z* ]] && continue
+    [[ "$command" == *"$script"* ]] || continue
+    is_current_process_ancestor "$pid" && continue
+    printf '%s\n' "$pid"
+  done < <(ps -axo pid=,state=,command= 2>/dev/null || true)
+}
+
+format_pids() {
+  printf '%s' "${1:-}" | tr '\n' ' ' | sed -e 's/[[:space:]]*$//'
+}
+
+stop_project_processes() {
+  local name="$1"
+  local script="$2"
+  local pids
+  pids="$(project_process_pids "$script" || true)"
+  if [[ -z "$pids" ]]; then
+    return 0
+  fi
+
+  log "Stopping unmanaged $name process(es) (pid(s) $(format_pids "$pids"))..."
+  while read -r pid; do
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    kill "$pid" 2>/dev/null || true
+  done <<< "$pids"
+
+  local waited=0
+  while [[ "$waited" -lt "$STOP_TIMEOUT" ]]; do
+    pids="$(project_process_pids "$script" || true)"
+    [[ -z "$pids" ]] && return 0
+    sleep 1
+    waited=$((waited + 1))
+  done
+
+  pids="$(project_process_pids "$script" || true)"
+  while read -r pid; do
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    kill -9 "$pid" 2>/dev/null || true
+  done <<< "$pids"
+  log "$name process(es) force-stopped after ${STOP_TIMEOUT}s"
+}
+
 service_pid() {
   local pid_file="$1"
+  local script="${2:-}"
   local pid
   pid="$(read_pid "$pid_file" || true)"
 
-  if is_running "$pid"; then
+  if is_running "$pid" && { [[ -z "$script" ]] || pid_matches_script "$pid" "$script"; }; then
     printf '%s\n' "$pid"
     return 0
   fi
@@ -90,13 +166,20 @@ start_service() {
   local name="$1"
   local pid_file="$2"
   local log_file="$3"
+  local script="$ROOT_DIR/run.py"
+  [[ "$name" == "Web" ]] && script="$ROOT_DIR/web/server.py"
   shift 3
 
   local existing_pid
-  existing_pid="$(service_pid "$pid_file")"
+  existing_pid="$(service_pid "$pid_file" "$script")"
   if [[ -n "$existing_pid" ]]; then
     log "$name already running (pid $existing_pid)"
     return 0
+  fi
+
+  if [[ -n "$(project_process_pids "$script" || true)" ]]; then
+    log "$name found an unmanaged worker; reconciling it before start"
+    stop_project_processes "$name" "$script"
   fi
 
   log "Starting $name..."
@@ -124,9 +207,10 @@ start_service() {
 stop_service() {
   local name="$1"
   local pid_file="$2"
+  local script="${3:-}"
 
   local pid
-  pid="$(service_pid "$pid_file")"
+  pid="$(service_pid "$pid_file" "$script")"
   if [[ -z "$pid" ]]; then
     rm -f "$pid_file"
     log "$name not running"
@@ -155,11 +239,14 @@ stop_service() {
 status_service() {
   local name="$1"
   local pid_file="$2"
+  local script="${3:-}"
 
   local pid
-  pid="$(service_pid "$pid_file")"
+  pid="$(service_pid "$pid_file" "$script")"
   if [[ -n "$pid" ]]; then
     log "$name running (pid $pid)"
+  elif [[ -n "$script" && -n "$(project_process_pids "$script" || true)" ]]; then
+    log "$name running outside manager (pid(s) $(format_pids "$(project_process_pids "$script" || true)"))"
   else
     log "$name stopped"
   fi
@@ -246,11 +333,14 @@ stop_launchd_service() {
 status_launchd_service() {
   local name="$1"
   local label="$2"
+  local script="$3"
   if launchd_job_loaded "$label"; then
     local pid
     pid="$(launchd_job_pid "$label")"
-    if [[ -n "$pid" ]]; then
+    if [[ -n "$pid" ]] && pid_matches_script "$pid" "$script"; then
       log "$name running under launchd (pid $pid)"
+    elif [[ -n "$(project_process_pids "$script" || true)" ]]; then
+      log "$name running outside manager (pid(s) $(format_pids "$(project_process_pids "$script" || true)"))"
     else
       log "$name launchd job loaded but process is not running"
     fi
@@ -273,15 +363,24 @@ start_screen_service() {
   local log_file="$3"
   local script="$4"
 
+  local existing_pids
+  existing_pids="$(project_process_pids "$script" || true)"
   if screen_session_exists "$session"; then
-    log "$name already running in screen (session $session)"
-    return 0
+    if [[ -n "$existing_pids" ]]; then
+      log "$name already running in screen (session $session)"
+      return 0
+    fi
+    log "$name has a stale screen session; closing it before start"
+    screen -S "$session" -X quit >/dev/null 2>&1 || true
+  elif [[ -n "$existing_pids" ]]; then
+    log "$name found an unmanaged worker; reconciling it before start"
+    stop_project_processes "$name" "$script"
   fi
 
   screen -dmS "$session" /bin/bash -lc \
     "cd \"$ROOT_DIR\" && exec \"$PYTHON_BIN\" -u \"$script\" >> \"$log_file\" 2>&1"
   sleep 1
-  if screen_session_exists "$session"; then
+  if screen_session_exists "$session" && [[ -n "$(project_process_pids "$script" || true)" ]]; then
     log "$name started in screen (session $session)"
     return 0
   fi
@@ -303,8 +402,15 @@ stop_screen_service() {
 status_screen_service() {
   local name="$1"
   local session="$2"
-  if screen_session_exists "$session"; then
+  local script="$3"
+  local pids
+  pids="$(project_process_pids "$script" || true)"
+  if screen_session_exists "$session" && [[ -n "$pids" ]]; then
     log "$name running in screen (session $session)"
+  elif [[ -n "$pids" ]]; then
+    log "$name running outside manager (pid(s) $(format_pids "$pids"))"
+  elif screen_session_exists "$session"; then
+    log "$name has a screen session but its worker is not running"
   else
     log "$name stopped"
   fi
@@ -332,6 +438,21 @@ start_screen_all() {
 
 start_persistent() {
   resolve_python_bin || return 1
+
+  # Do not switch managers while a healthy screen/process worker already owns
+  # the project. Loading launchd in that state briefly starts a second web
+  # server, which can race for port 5888 and make a healthy site look broken.
+  if screen_available && {
+    screen_session_exists "$NEWS_SCREEN_SESSION" ||
+    screen_session_exists "$WEB_SCREEN_SESSION" ||
+    [[ -n "$(project_process_pids "$ROOT_DIR/run.py" || true)" ]] ||
+    [[ -n "$(project_process_pids "$ROOT_DIR/web/server.py" || true)" ]]
+  }; then
+    log "Using existing persistent manager (screen/process); reconciling workers"
+    start_screen_all
+    return $?
+  fi
+
   if launchd_available; then
     install_launchd
     if launchd_services_active; then
@@ -367,24 +488,26 @@ stop_all() {
   fi
   stop_screen_service "Web" "$WEB_SCREEN_SESSION"
   stop_screen_service "News" "$NEWS_SCREEN_SESSION"
-  stop_service "Web" "$WEB_PID"
-  stop_service "News" "$NEWS_PID"
+  stop_service "Web" "$WEB_PID" "$ROOT_DIR/web/server.py"
+  stop_service "News" "$NEWS_PID" "$ROOT_DIR/run.py"
+  stop_project_processes "Web" "$ROOT_DIR/web/server.py"
+  stop_project_processes "News" "$ROOT_DIR/run.py"
 }
 
 status_all() {
   if launchd_job_loaded "$NEWS_LABEL"; then
-    status_launchd_service "News" "$NEWS_LABEL"
+    status_launchd_service "News" "$NEWS_LABEL" "$ROOT_DIR/run.py"
   elif screen_session_exists "$NEWS_SCREEN_SESSION"; then
-    status_screen_service "News" "$NEWS_SCREEN_SESSION"
+    status_screen_service "News" "$NEWS_SCREEN_SESSION" "$ROOT_DIR/run.py"
   else
-    status_service "News" "$NEWS_PID"
+    status_service "News" "$NEWS_PID" "$ROOT_DIR/run.py"
   fi
   if launchd_job_loaded "$WEB_LABEL"; then
-    status_launchd_service "Web" "$WEB_LABEL"
+    status_launchd_service "Web" "$WEB_LABEL" "$ROOT_DIR/web/server.py"
   elif screen_session_exists "$WEB_SCREEN_SESSION"; then
-    status_screen_service "Web" "$WEB_SCREEN_SESSION"
+    status_screen_service "Web" "$WEB_SCREEN_SESSION" "$ROOT_DIR/web/server.py"
   else
-    status_service "Web" "$WEB_PID"
+    status_service "Web" "$WEB_PID" "$ROOT_DIR/web/server.py"
   fi
 }
 
@@ -433,4 +556,6 @@ main() {
   esac
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

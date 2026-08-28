@@ -13,6 +13,7 @@ import argparse
 import signal
 import sys
 import os
+import fcntl
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -23,6 +24,24 @@ from core.cookie_manager import CookieManager
 from core.fetcher import TradingViewFetcher
 from display.console import ConsoleDisplay
 from pipeline.scheduler import Scheduler
+
+
+def acquire_news_process_lock(lock_path: str):
+    """Acquire the exclusive lock used by the long-running news monitor."""
+    lock_dir = os.path.dirname(lock_path)
+    if lock_dir:
+        os.makedirs(lock_dir, exist_ok=True)
+    lock_file = open(lock_path, "a+", encoding="utf-8")
+    try:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, OSError):
+        lock_file.close()
+        return None
+    lock_file.seek(0)
+    lock_file.truncate()
+    lock_file.write(f"{os.getpid()}\n")
+    lock_file.flush()
+    return lock_file
 
 
 def parse_args():
@@ -147,7 +166,16 @@ def main():
     if args.query:
         asyncio.run(run_query(args))
     else:
-        asyncio.run(run_monitor(once=args.once))
+        lock_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs", "news.lock")
+        lock_file = acquire_news_process_lock(lock_path)
+        if lock_file is None:
+            print("[run] news monitor is already running; skip duplicate process", file=sys.stderr)
+            return
+        try:
+            asyncio.run(run_monitor(once=args.once))
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            lock_file.close()
 
 
 if __name__ == "__main__":

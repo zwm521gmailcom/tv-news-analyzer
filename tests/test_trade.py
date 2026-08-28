@@ -17,6 +17,7 @@ import sqlite3
 import tempfile
 import unittest
 import shutil
+from unittest.mock import patch
 
 # 让 tests 目录能找到顶层包
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -375,6 +376,33 @@ class TradeApiTest(unittest.TestCase):
         self.assertEqual(j["count"], 1)
         self.assertEqual(j["decisions"][0]["ticker"], "ETH-USD")
 
+    def test_api_trade_decisions_marks_stale_pending_as_non_executable(self):
+        """历史 pending 决策只保留审计，不应显示为当前执行待办。"""
+        with sqlite3.connect(self.db_path, timeout=5) as conn:
+            conn.executemany(
+                """INSERT INTO trade_decisions
+                   (decision_date, decision_type, ticker, direction, action,
+                    confidence, reasoning, status, created_at)
+                   VALUES (?, 'recommendation', ?, 'long', 'open', ?, ?, 'pending', ?)""",
+                [
+                    ("2026-08-27", "OLD-USD", 0.9, "stale", 1),
+                    ("2026-08-28", "BTC-USD", 0.8, "current", 2),
+                ],
+            )
+            conn.commit()
+
+        with patch.object(web_server, "_trade_today", return_value="2026-08-28"):
+            response = self.client.get("/api/trade/decisions?limit=10")
+        payload = response.get_json()
+        by_ticker = {d["ticker"]: d for d in payload["decisions"]}
+
+        self.assertFalse(by_ticker["OLD-USD"]["execution_current"])
+        self.assertEqual(by_ticker["OLD-USD"]["execution_state"], "stale")
+        self.assertTrue(by_ticker["BTC-USD"]["execution_current"])
+        self.assertEqual(by_ticker["BTC-USD"]["execution_state"], "ready")
+        self.assertEqual(payload["summary"]["pending_executable"], 1)
+        self.assertEqual(payload["summary"]["stale_pending"], 1)
+
     # ── /api/trade/positions ──
     def test_api_trade_positions(self):
         # 写 1 open + 1 closed
@@ -407,6 +435,32 @@ class TradeApiTest(unittest.TestCase):
         j = resp.get_json()
         self.assertEqual(j["count"], 1)
         self.assertEqual(j["positions"][0]["ticker"], "BTC-USD")
+
+    def test_api_trade_positions_exposes_decision_source(self):
+        """持仓必须能追溯到实际执行的开仓决策，而不是直接连历史建议。"""
+        with sqlite3.connect(self.db_path, timeout=5) as conn:
+            conn.execute(
+                """INSERT INTO trade_decisions
+                   (id, decision_date, decision_type, ticker, direction, action,
+                    confidence, reasoning, status, executed_position_id, created_at)
+                   VALUES (101, '2026-08-28', 'recommendation', 'BTC-USD', 'long', 'open',
+                           0.8, 'latest decision', 'executed', 1, ?)""",
+                (int(time.time()),),
+            )
+            conn.execute(
+                """INSERT INTO trade_positions
+                   (id, decision_id, ticker, direction, entry_price, entry_date,
+                    quantity_usd, current_status, created_at)
+                   VALUES (1, 101, 'BTC-USD', 'long', 50000, '2026-08-28', 100, 'open', ?)""",
+                (int(time.time()),),
+            )
+            conn.commit()
+
+        payload = self.client.get("/api/trade/positions?status=open").get_json()
+        position = payload["positions"][0]
+        self.assertEqual(position["source_decision_date"], "2026-08-28")
+        self.assertEqual(position["source_decision_status"], "executed")
+        self.assertEqual(position["simulation_source"], "decision_execution")
 
     # ── /api/trade/positions/close (POST) ──
     def test_api_trade_positions_close_missing_id(self):

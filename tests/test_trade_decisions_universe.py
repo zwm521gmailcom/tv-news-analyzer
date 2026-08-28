@@ -140,6 +140,14 @@ class WriteDecisionsUniverseTest(unittest.TestCase):
 
         tmp_db, old_db = _setup_temp_db()
         try:
+            with sqlite3.connect(tmp_db) as conn:
+                conn.execute(
+                    """INSERT INTO trade_positions
+                       (id, ticker, direction, entry_price, entry_date,
+                        quantity_usd, current_status, created_at)
+                       VALUES (7, 'GC=F', 'long', 2000, '2026-08-24', 100, 'open', 1)"""
+                )
+                conn.commit()
             ai_payload = {
                 "recommendations": [
                     {

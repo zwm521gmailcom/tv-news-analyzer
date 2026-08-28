@@ -509,8 +509,8 @@ class EvaluatePositionHoldTest(unittest.TestCase):
         ))
         self.assertEqual(result["action"], "close")
 
-    def test_trim_action_accepted(self):
-        """v1.2.2+: trim 也合法。"""
+    def test_trim_action_normalized_to_hold(self):
+        """正常持仓调整只允许 Advisor 输出 hold 或 close。"""
         from pipeline import trade_advisor
         trade_advisor._minimax_request = AsyncMock(return_value=json.dumps({
             "position_id": 42,
@@ -529,7 +529,7 @@ class EvaluatePositionHoldTest(unittest.TestCase):
                          "current_open_positions": 1, "today_realized_pnl": 0,
                          "max_daily_loss": -300, "max_ticker_usd": 500},
         ))
-        self.assertEqual(result["action"], "trim")
+        self.assertEqual(result["action"], "hold")
 
     def test_unknown_action_normalized_to_hold(self):
         from pipeline import trade_advisor

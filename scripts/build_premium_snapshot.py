@@ -38,6 +38,28 @@ DEFAULT_UNIVERSE: dict[str, list[str]] = {
     category: list(tickers) for category, tickers in FALLBACK_UNIVERSE.items()
 }
 
+# A failed data-source run must never become the newest market snapshot.  The
+# UI can still show the full registry with unavailable rows, while the
+# summary stays anchored to the last publishable snapshot.
+MIN_PUBLISH_COVERAGE = 0.80
+
+
+def should_publish_snapshot(configured_count: int, fetched_count: int,
+                            min_coverage: float = MIN_PUBLISH_COVERAGE,
+                            category: str | None = None) -> bool:
+    """Return whether a run may replace the all-assets current snapshot.
+
+    Category-scoped runs are useful for diagnostics, but must never publish a
+    partial snapshot under the same timestamp: the API selects the newest
+    timestamp as the current universe and would otherwise regress to one
+    category (the original source of the 31-asset incident).
+    """
+    if configured_count <= 0 or fetched_count < 0:
+        return False
+    if category:
+        return False
+    return fetched_count / configured_count >= min_coverage
+
 
 def get_universe_safe(category=None, force_refresh=False):
     """从 core.universe 拉最多 550 个资产；失败时降级到统一 fallback。"""
@@ -136,7 +158,12 @@ async def snapshot_one(
         # 旧行为（<200 天）降级：拉连续历史价算 SMA
         return _snapshot_one_legacy(ticker, category, days_back, sleep_between)
 
-    mas = fetch_key_dates_data(ticker, horizons=horizons, sleep_between=sleep_between)
+    mas = fetch_key_dates_data(
+        ticker,
+        horizons=horizons,
+        sleep_between=sleep_between,
+        asset_category=category,
+    )
     if all(v is None for v in mas.values()):
         logger.warning("[%s] no key-dates data, skip", ticker)
         return None
@@ -219,11 +246,19 @@ async def main_async(args):
                 time.sleep(0.1)  # 避免 API 限速
 
     report = build_snapshot_report(configured_count, unique_count, results, skipped)
+    publishable = should_publish_snapshot(unique_count, len(results), category=args.category)
+    report["publishable"] = publishable
+    if args.category:
+        report["publish_reason"] = "category-scoped run cannot replace all-assets snapshot"
+    else:
+        report["publish_reason"] = (
+            "coverage below 80%" if not publishable else "coverage threshold met"
+        )
     logger.info("premium snapshot report: %s", json.dumps(report, ensure_ascii=False))
 
     # 5. 写 DB (INSERT OR REPLACE 处理同一 snapshot/ticker 的逻辑冲突)
-    if not args.dry_run and results:
-        written = 0
+    written = 0
+    if not args.dry_run and results and publishable:
         async with get_db() as db:
             for r in results:
                 try:
@@ -260,8 +295,14 @@ async def main_async(args):
                     logger.error("DB write failed for %s: %s", r["ticker"], e)
             await db.commit()
         print(f"[build_premium_snapshot] wrote {written} rows to {s.DB_PATH}")
+    elif not args.dry_run and results:
+        print(
+            f"[build_premium_snapshot] NOT published: coverage "
+            f"{len(results)}/{unique_count} is not an all-assets publish; existing snapshots preserved"
+        )
     elif args.dry_run:
-        print(f"[build_premium_snapshot] DRY RUN: would write {len(results)} rows")
+        action = "would write" if publishable else "would NOT publish"
+        print(f"[build_premium_snapshot] DRY RUN: {action} {len(results)} rows")
 
     # 6. 汇总
     print()
@@ -290,12 +331,23 @@ async def main_async(args):
             avg_prem = sum(s.get("premium_pct_ma500") or 0 for s in snaps) / len(snaps)
             print(f"  {cat:10} {len(snaps):3} ok | overvalued={n_overvalued} undervalued={n_undervalued} avg_premium500={avg_prem:+.1f}%")
 
+    # v1.2.4+: 返 dict 给 scheduler（避免 NoneType 错误）
+    return {
+        "wrote": written,
+        "skipped": len(skipped),
+        "skipped_tickers": list(skipped)[:20],
+        "total_ok": len(results),
+        "snapshot_at": snapshot_at,
+        "publishable": publishable,
+        "published": bool(not args.dry_run and publishable and written > 0),
+    }
+
 
 def main():
     parser = argparse.ArgumentParser(description="构建资产溢价快照")
     parser.add_argument("--db", type=str, default=None, help="覆盖 DB 路径")
     parser.add_argument("--category", type=str, default=None, choices=list(DEFAULT_UNIVERSE.keys()),
-                        help="只跑某一类（默认跑全部，含动态 Top 100）")
+                        help="只跑某一类并做诊断；不会替换全部资产当前快照")
     parser.add_argument("--days", type=int, default=500, help="拉到最远多少天前的历史窗口（默认 500）")
     parser.add_argument("--snapshot-date", type=str, default=None,
                         help="snapshot_at 用这一天（YYYY-MM-DD，Asia/Shanghai 00:00）")

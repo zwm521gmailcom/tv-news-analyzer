@@ -135,7 +135,7 @@ class PhaseStatsDurationMsApiTest(unittest.TestCase):
             self.assertIsNone(info["duration_ms"], f"{role}.duration_ms 应为 None")
 
     def test_phase_stats_duration_ms_for_each_role(self):
-        """5 个 role 都能独立记录 duration_ms"""
+        """所有 scheduler role 都能独立记录 duration_ms"""
         ts = int(time.time())
         roles_values = {
             "global_narrative": 100,
@@ -143,6 +143,7 @@ class PhaseStatsDurationMsApiTest(unittest.TestCase):
             "period_insights":  300,
             "trade_daily":      400,
             "trade_reflector":  500,
+            "premium_snapshot": 600,
         }
         with sqlite3.connect(self.db_path, timeout=5) as conn:
             for role, val in roles_values.items():
