@@ -29,6 +29,47 @@ CREATE TABLE IF NOT EXISTS system_state (
     updated_at  INTEGER NOT NULL
 );
 
+-- ── AI 自动化运行记录 ─────────────────────────────────────
+-- Provider-neutral job ledger.  Business tables remain the source of truth
+-- for insights, decisions, positions and realized P&L.
+CREATE TABLE IF NOT EXISTS ai_job_runs (
+    run_id              TEXT PRIMARY KEY,
+    job_type            TEXT NOT NULL,
+    business_date       TEXT NOT NULL,
+    input_cutoff        INTEGER NOT NULL,
+    status              TEXT NOT NULL CHECK(status IN (
+                            'queued', 'preparing', 'reasoning', 'validating',
+                            'committing', 'succeeded', 'failed', 'paused'
+                        )),
+    owner               TEXT,
+    schema_version      TEXT NOT NULL DEFAULT '1',
+    prompt_version      TEXT NOT NULL DEFAULT '1',
+    strategy_version    TEXT NOT NULL DEFAULT '1',
+    input_hash          TEXT,
+    output_hash         TEXT,
+    model               TEXT,
+    reasoning_effort    TEXT,
+    requested_at        INTEGER NOT NULL,
+    started_at          INTEGER,
+    prepared_at         INTEGER,
+    reasoning_at        INTEGER,
+    validating_at       INTEGER,
+    committing_at       INTEGER,
+    succeeded_at        INTEGER,
+    failed_at           INTEGER,
+    duration_ms         INTEGER,
+    retry_count         INTEGER NOT NULL DEFAULT 0,
+    metrics_json        TEXT NOT NULL DEFAULT '{}',
+    related_ids_json    TEXT NOT NULL DEFAULT '{}',
+    error_code          TEXT,
+    error_message       TEXT,
+    created_at          INTEGER NOT NULL,
+    updated_at          INTEGER NOT NULL,
+    UNIQUE(job_type, business_date, input_cutoff)
+);
+CREATE INDEX IF NOT EXISTS idx_ai_job_runs_status ON ai_job_runs(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_job_runs_created ON ai_job_runs(created_at DESC);
+
 -- ── 地理位置事件表 ─────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS geo_events (
     id              TEXT PRIMARY KEY,
@@ -264,6 +305,7 @@ CREATE INDEX IF NOT EXISTS idx_decisions_type_status ON trade_decisions(decision
 CREATE TABLE IF NOT EXISTS trade_positions (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     decision_id     INTEGER,                          -- FK -> trade_decisions.id
+    close_decision_id INTEGER,                        -- FK -> trade_decisions.id (executed close)
     ticker          TEXT NOT NULL,
     tv_ticker       TEXT,
     direction       TEXT NOT NULL CHECK(direction IN ('long', 'short')),
@@ -340,6 +382,7 @@ _MIGRATIONS = [
     ("universe_size",  "ALTER TABLE trade_decisions ADD COLUMN universe_size INTEGER"),
     ("candidate_tickers", "ALTER TABLE trade_decisions ADD COLUMN candidate_tickers TEXT"),
     ("quantity_usd", "ALTER TABLE trade_decisions ADD COLUMN quantity_usd REAL"),
+    ("close_decision_id", "ALTER TABLE trade_positions ADD COLUMN close_decision_id INTEGER"),
     # asset_premium 5-horizon 列（v1.2.4+，关键日期 ±5 天窗口平均）
     ("ma_200", "ALTER TABLE asset_premium ADD COLUMN ma_200 REAL"),
     ("ma_300", "ALTER TABLE asset_premium ADD COLUMN ma_300 REAL"),
@@ -356,22 +399,49 @@ _MIGRATIONS = [
 
 async def _run_migrations(db: aiosqlite.Connection):
     """对已存在的旧库追加新列（幂等）"""
-    cur = await db.execute("PRAGMA table_info(raw_news)")
-    existing_raw = {row[1] async for row in cur}
-
-    cur = await db.execute("PRAGMA table_info(trade_decisions)")
-    existing_dec = {row[1] async for row in cur}
+    existing_by_table = {}
+    for table in ("raw_news", "trade_decisions", "asset_premium", "trade_positions"):
+        cur = await db.execute(f"PRAGMA table_info({table})")
+        existing_by_table[table] = {row[1] async for row in cur}
 
     for col_name, sql in _MIGRATIONS:
-        # raw_news 的迁移用 existing_raw；trade_decisions 的迁移用 existing_dec
         target = sql.split("ALTER TABLE ")[1].split(" ")[0]
-        existing_set = existing_raw if target == "raw_news" else existing_dec
+        existing_set = existing_by_table.setdefault(target, set())
         if col_name not in existing_set:
             try:
                 await db.execute(sql)
+                existing_set.add(col_name)
             except Exception:
                 # 表可能还没建（首次 init），跳过即可——CREATE TABLE 已含该列
                 pass
+
+    # Older databases have the close event in trade_decisions but no reverse
+    # link on trade_positions. Backfill only an exact executed close decision;
+    # never infer by ticker or delete/overwrite an existing link.
+    if "close_decision_id" in existing_by_table.get("trade_positions", set()):
+        await db.execute(
+            """UPDATE trade_positions
+               SET close_decision_id = (
+                   SELECT d.id
+                   FROM trade_decisions d
+                   WHERE d.decision_type = 'holding_advice'
+                     AND d.action = 'close'
+                     AND d.status = 'executed'
+                     AND d.executed_position_id = trade_positions.id
+                   ORDER BY d.created_at DESC, d.id DESC
+                   LIMIT 1
+               )
+               WHERE current_status = 'closed'
+                 AND close_decision_id IS NULL
+                 AND EXISTS (
+                   SELECT 1
+                   FROM trade_decisions d
+                   WHERE d.decision_type = 'holding_advice'
+                     AND d.action = 'close'
+                     AND d.status = 'executed'
+                     AND d.executed_position_id = trade_positions.id
+               )"""
+        )
 
     await db.executescript("""
         CREATE INDEX IF NOT EXISTS idx_raw_news_lang   ON raw_news(lang);
