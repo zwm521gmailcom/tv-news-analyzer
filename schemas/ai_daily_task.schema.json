@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tv-news-ai-task/v1",
+  "type": "object",
+  "required": ["protocol", "schema_version", "prompt_version", "strategy_version", "run_id", "job_type", "business_date", "input_cutoff", "model", "reasoning_effort", "news", "news_text", "positions", "decisions", "trade_history", "period_history", "global_history", "history_context", "risk", "prices", "input_hash"],
+  "properties": {
+    "protocol": {"const": "tv-news-ai-task/v1"},
+    "schema_version": {"type": "string"},
+    "prompt_version": {"type": "string"},
+    "strategy_version": {"type": "string"},
+    "run_id": {"type": "string", "minLength": 1},
+    "job_type": {"type": "string", "minLength": 1},
+    "business_date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+    "input_cutoff": {"type": "integer", "minimum": 1},
+    "model": {"type": "string"},
+    "reasoning_effort": {"enum": ["none", "low", "medium", "high", "xhigh", "max"]},
+    "news": {"type": "array", "items": {"type": "object"}},
+    "news_text": {"type": "string"},
+    "positions": {"type": "array", "items": {"type": "object"}},
+    "decisions": {"type": "array", "items": {"type": "object"}},
+    "trade_history": {"type": "array", "items": {"type": "object"}},
+    "period_history": {"type": "array", "items": {"type": "object"}},
+    "global_history": {"type": "array", "items": {"type": "object"}},
+    "history_context": {"type": "object", "required": ["period_insights", "global_narrative"]},
+    "risk": {"type": "object"},
+    "prices": {"type": "object"},
+    "input_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+  },
+  "additionalProperties": false
+}
