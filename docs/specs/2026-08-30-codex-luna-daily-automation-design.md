@@ -27,6 +27,7 @@
 推理实现放在网站之外，通过统一任务协议连接。新增配置 `AI_EXECUTION_MODE`，首期支持：
 
 - `codex_automation`：Codex 日频自动化消费任务包；
+- `provider_scheduler`：保留供应商 API 调度适配器，供未来配置 API 或回滚；
 - `manual`：只创建任务，由人工触发消费；
 - `disabled`：停止生成新 AI 结果，网站继续显示历史数据。
 
