@@ -274,3 +274,92 @@ def persist_extracted(items: list[dict], *, run_id: str = "") -> int:
     finally:
         conn.close()
     return len(items)
+
+
+# ── 日历 ↔ 叙事双向关联（C3）────────────────────────────────────
+_ISO_IN_TEXT = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+
+
+# Subject keywords per schedule key/title, used to avoid attaching a scenario to
+# an unrelated event that merely happens on the same day (e.g. a Fed decision
+# must not be linked to China's CPI print just because both fall on the 9th).
+_SUBJECT_HINTS = (
+    ("fomc", ("fomc", "美联储", "联邦基金", "fed")),
+    ("ecb", ("ecb", "欧洲央行", "欧央行")),
+    ("boj", ("boj", "日本央行", "日银")),
+    ("bok", ("bok", "韩国央行")),
+    ("cpi", ("cpi", "通胀", "hicp", "物价")),
+    ("pce", ("pce",)),
+    ("payroll", ("非农", "payroll", "就业")),
+    ("gdp", ("gdp", "增长")),
+    ("pmi", ("pmi", "景气", "短观", "tankan")),
+    ("lpr", ("lpr", "贷款市场报价")),
+    ("tariff", ("关税", "tariff", "ustr", "贸易")),
+    ("oil", ("原油", "布伦特", "opec", "油价", "crude", "brent")),
+)
+
+
+def _subjects(text: str) -> set[str]:
+    low = str(text or "").casefold()
+    return {name for name, words in _SUBJECT_HINTS if any(w in low for w in words)}
+
+
+def link_scenarios_to_schedule(items: list[dict], scenarios: list[dict]) -> list[dict]:
+    """Attach scenarios to the schedule rows that reveal them.
+
+    A scenario's trigger often names a dated event ("2026-12-09 FOMC ..."). That
+    date is the moment the disagreement resolves, so the calendar row becomes a
+    verification point and shows which thread/scenario it settles. When the
+    trigger carries no explicit date, the scenario's own due_date is used.
+
+    Inputs are not mutated; a linked copy is returned.
+    """
+    import copy as _copy
+
+    linked = [_copy.deepcopy(i) for i in (items or [])]
+    by_date: dict[str, list[dict]] = {}
+    for item in linked:
+        by_date.setdefault(item.get("date"), []).append(item)
+        item.setdefault("related_thread_ids", [])
+        item.setdefault("is_verification_point", 0)
+
+    for sc in scenarios or []:
+        conditions = sc.get("trigger_conditions") or []
+        dates = {m.group(0) for c in conditions for m in _ISO_IN_TEXT.finditer(str(c))}
+        if not dates:
+            due = str(sc.get("due_date") or "")
+            try:
+                datetime.strptime(due, "%Y-%m-%d")
+                dates = {due}
+            except ValueError:
+                dates = set()
+
+        # Topic of the scenario, from its trigger text and thread id.
+        sc_subjects = _subjects(" ".join(str(c) for c in conditions) + " " +
+                                str(sc.get("thread_id") or ""))
+
+        for iso in sorted(dates):
+            for item in by_date.get(iso, []):
+                tid = str(sc.get("thread_id") or "")
+                if not tid:
+                    continue
+                # Same date is necessary but not sufficient: when both sides
+                # have an identifiable subject they must overlap, otherwise a
+                # Fed scenario would attach to every release on that day.
+                item_subjects = _subjects(str(item.get("title") or "") + " " +
+                                          str(item.get("key") or ""))
+                if sc_subjects and item_subjects and not (sc_subjects & item_subjects):
+                    continue
+                already = any(r.get("thread_id") == tid and r.get("label") == sc.get("label")
+                              for r in item["related_thread_ids"])
+                if already:
+                    continue
+                item["related_thread_ids"].append({
+                    "thread_id": tid,
+                    "label": sc.get("label"),
+                    "condition": str(conditions[0]) if conditions else "",
+                    "probability": sc.get("probability"),
+                })
+                item["is_verification_point"] = 1
+
+    return linked

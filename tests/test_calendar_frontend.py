@@ -68,5 +68,26 @@ class CalendarFrontendTest(unittest.TestCase):
         self.assertIn("calendar: 'Calendar'", i18n)
 
 
+class CalendarLinkageFrontendTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = open(os.path.join(ROOT, "web", "calendar.html"), encoding="utf-8").read()
+        cls.js = open(os.path.join(ROOT, "web", "calendar.js"), encoding="utf-8").read()
+
+    def test_related_threads_rendered(self):
+        self.assertIn("related_thread_ids", self.js)
+        self.assertIn("/intel#", self.js)
+
+    def test_linkage_condition_is_escaped(self):
+        self.assertIn("escapeHtml(cond)", self.js)
+        self.assertIn("escapeHtml(r.label", self.js)
+
+    def test_verification_badge_present(self):
+        self.assertIn("验证点", self.js)
+
+    def test_linkage_styles_exist(self):
+        self.assertIn(".thread-link", self.html)
+
+
 if __name__ == "__main__":
     unittest.main()

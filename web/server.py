@@ -448,7 +448,7 @@ def api_calendar():
     as_of 超期的条目带 needs_review，提示「待核实」。
     """
     from config.macro_calendar import expand_calendar
-    from pipeline.intel_schedule import load_persisted, merge_schedule
+    from pipeline.intel_schedule import link_scenarios_to_schedule, load_persisted, merge_schedule
 
     try:
         days = max(1, min(int(request.args.get("days", 14)), 365))
@@ -472,6 +472,22 @@ def api_calendar():
                           tzinfo=timezone(timedelta(hours=8))).timestamp())
     extracted_items = load_persisted(start_ts, end_ts)
     items = merge_schedule(builtin_items, extracted_items)
+
+    # Bidirectional linkage: mark the schedule rows that settle a scenario.
+    db = get_db()
+    try:
+        scenarios = [dict(r) for r in db.execute(
+            """SELECT thread_id, label, probability, trigger_conditions, due_date
+               FROM intel_scenarios WHERE outcome='pending'""")]
+    finally:
+        db.close()
+    for sc in scenarios:
+        try:
+            sc["trigger_conditions"] = json.loads(sc.get("trigger_conditions") or "[]")
+        except (TypeError, ValueError):
+            sc["trigger_conditions"] = []
+    items = link_scenarios_to_schedule(items, scenarios)
+
     if category != "all":
         items = [i for i in items if i["category"] == category]
     if region != "ALL":

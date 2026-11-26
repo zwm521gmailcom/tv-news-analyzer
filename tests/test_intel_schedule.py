@@ -198,5 +198,116 @@ class PromptTest(unittest.TestCase):
         self.assertIn("不", prompt)   # explicit prohibition wording
 
 
+class LinkageTest(unittest.TestCase):
+    """Calendar ↔ narrative: a dated trigger is a scenario's reveal moment."""
+
+    def _scenario(self, trigger="2026-12-09 FOMC 将目标利率上调 25 个基点", due="2026-12-10"):
+        return {"thread_id": "th_fed", "run_id": "r1", "label": "基准",
+                "probability": 0.6, "trigger_conditions": [trigger],
+                "falsifiers": ["维持不变"], "due_date": due}
+
+    def _schedule(self, iso="2026-12-09", title="美联储 FOMC 利率决议"):
+        ts = int(datetime.strptime(iso, "%Y-%m-%d").replace(tzinfo=BJT).timestamp())
+        return {"schedule_id": f"builtin_us_fomc_{iso}", "title": title, "date": iso,
+                "scheduled_at": ts, "time_precision": "day", "category": "macro",
+                "importance": "high", "region": "US", "origin": "builtin",
+                "source_news_id": None, "affected_symbols": [],
+                "related_thread_ids": [], "is_verification_point": 0,
+                "note": "", "as_of": "2026-11-26", "needs_review": 0}
+
+    def test_explicit_date_in_trigger_links_to_that_day(self):
+        from pipeline.intel_schedule import link_scenarios_to_schedule
+
+        items = [self._schedule()]
+        out = link_scenarios_to_schedule(items, [self._scenario()])
+        self.assertEqual(len(out[0]["related_thread_ids"]), 1)
+        self.assertEqual(out[0]["related_thread_ids"][0]["thread_id"], "th_fed")
+        self.assertTrue(out[0]["is_verification_point"])
+
+    def test_due_date_used_when_trigger_has_no_date(self):
+        from pipeline.intel_schedule import link_scenarios_to_schedule
+
+        sc = self._scenario(trigger="FOMC 加息 25 个基点", due="2026-12-09")
+        out = link_scenarios_to_schedule([self._schedule()], [sc])
+        self.assertTrue(out[0]["is_verification_point"])
+
+    def test_unrelated_scenario_does_not_link(self):
+        from pipeline.intel_schedule import link_scenarios_to_schedule
+
+        sc = self._scenario(trigger="2027-05-01 某事件发生", due="2027-05-01")
+        out = link_scenarios_to_schedule([self._schedule()], [sc])
+        self.assertFalse(out[0]["is_verification_point"])
+        self.assertEqual(out[0]["related_thread_ids"], [])
+
+    def test_link_carries_scenario_label_and_condition(self):
+        from pipeline.intel_schedule import link_scenarios_to_schedule
+
+        out = link_scenarios_to_schedule([self._schedule()], [self._scenario()])
+        rel = out[0]["related_thread_ids"][0]
+        self.assertIn("label", rel)
+        self.assertIn("condition", rel)
+
+    def test_multiple_threads_on_one_event(self):
+        from pipeline.intel_schedule import link_scenarios_to_schedule
+
+        a = self._scenario()
+        b = dict(a, thread_id="th_other", label="下行")
+        out = link_scenarios_to_schedule([self._schedule()], [a, b])
+        self.assertEqual(len(out[0]["related_thread_ids"]), 2)
+
+    def test_linkage_does_not_mutate_input(self):
+        from pipeline.intel_schedule import link_scenarios_to_schedule
+
+        items = [self._schedule()]
+        snapshot = json.dumps(items, sort_keys=True)
+        link_scenarios_to_schedule(items, [self._scenario()])
+        self.assertEqual(json.dumps(items, sort_keys=True), snapshot)
+
+    def test_empty_inputs_are_safe(self):
+        from pipeline.intel_schedule import link_scenarios_to_schedule
+
+        self.assertEqual(link_scenarios_to_schedule([], []), [])
+
+
+class LinkageTopicGuardTest(unittest.TestCase):
+    """Same date is necessary but not sufficient for a verification link."""
+
+    def _item(self, title, key, iso="2026-12-09"):
+        ts = int(datetime.strptime(iso, "%Y-%m-%d").replace(tzinfo=BJT).timestamp())
+        return {"schedule_id": f"builtin_{key}_{iso}", "key": key, "title": title,
+                "date": iso, "scheduled_at": ts, "time_precision": "day",
+                "category": "macro", "importance": "high", "region": "US",
+                "origin": "builtin", "source_news_id": None, "affected_symbols": [],
+                "related_thread_ids": [], "is_verification_point": 0,
+                "note": "", "as_of": "2026-11-26", "needs_review": 0}
+
+    def test_fed_scenario_not_linked_to_china_cpi(self):
+        from pipeline.intel_schedule import link_scenarios_to_schedule
+
+        items = [self._item("美联储 FOMC 利率决议", "us_fomc"),
+                 self._item("中国 CPI / PPI", "cn_cpi")]
+        sc = {"thread_id": "th_fed-december-hike-repricing", "label": "基准",
+              "probability": 0.65, "due_date": "2026-12-10",
+              "trigger_conditions": ["2026-12-09 FOMC 声明将目标利率上调 25 个基点"],
+              "falsifiers": ["维持不变"]}
+        out = link_scenarios_to_schedule(items, [sc])
+        fomc = next(i for i in out if i["key"] == "us_fomc")
+        cn = next(i for i in out if i["key"] == "cn_cpi")
+        self.assertTrue(fomc["is_verification_point"])
+        self.assertFalse(cn["is_verification_point"],
+                         "a Fed scenario must not attach to China's CPI on the same day")
+
+    def test_matching_subject_still_links(self):
+        from pipeline.intel_schedule import link_scenarios_to_schedule
+
+        items = [self._item("美国 CPI 通胀数据", "us_cpi")]
+        sc = {"thread_id": "th_us-inflation", "label": "基准", "probability": 1.0,
+              "due_date": "2026-12-09",
+              "trigger_conditions": ["2026-12-09 CPI 同比低于 3%"],
+              "falsifiers": ["CPI 高于 3.5%"]}
+        out = link_scenarios_to_schedule(items, [sc])
+        self.assertTrue(out[0]["is_verification_point"])
+
+
 if __name__ == "__main__":
     unittest.main()

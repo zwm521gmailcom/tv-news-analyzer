@@ -54,6 +54,18 @@
       tags.push('<span class="tag">新闻抽取</span>');
     }
 
+    // Which narrative disagreement this date settles.
+    const related = item.related_thread_ids || [];
+    const links = related.length
+      ? `<div class="related">${related.map((r) => {
+          const pct = typeof r.probability === 'number' ? ` ${Math.round(r.probability * 100)}%` : '';
+          const cond = r.condition ? ` — ${r.condition}` : '';
+          return `<a class="thread-link" href="/intel#${encodeURIComponent(r.thread_id)}">`
+            + `${escapeHtml(r.label || r.thread_id)}${escapeHtml(pct)}</a>`
+            + `<span class="rel-cond">${escapeHtml(cond)}</span>`;
+        }).join('')}</div>`
+      : '';
+
     const symbols = (item.affected_symbols || []).length
       ? `<div class="symbols">${escapeHtml((item.affected_symbols || []).join(' · '))}</div>` : '';
     const note = item.note ? `<div class="item-note">${escapeHtml(item.note)}</div>` : '';
@@ -62,7 +74,7 @@
       <div class="item-body">
         <div class="item-title">${escapeHtml(item.title)}</div>
         <div class="item-meta">${tags.join('')}</div>
-        ${note}${symbols}
+        ${note}${symbols}${links}
       </div>
     </div>`;
   }
