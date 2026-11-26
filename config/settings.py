@@ -73,5 +73,8 @@ INTEL_BASE_URL: str = os.getenv(
     "INTEL_BASE_URL", "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
 )
 INTEL_REASONING_EFFORT: str = os.getenv("INTEL_REASONING_EFFORT", "high")
-INTEL_MAX_TOKENS: int = int(os.getenv("INTEL_MAX_TOKENS", "8192"))
+# 思考与回答共享此预算：实测 high 档思考约 7.9k token，8192 会把回答截断。
+INTEL_MAX_TOKENS: int = int(os.getenv("INTEL_MAX_TOKENS", "24000"))
 INTEL_TIMEOUT_SECONDS: int = int(os.getenv("INTEL_TIMEOUT_SECONDS", "300"))
+# 任务包 / 原始响应 / 结果 / receipt 的落盘根目录（gitignored）。
+INTEL_TASK_ROOT: str = os.getenv("INTEL_TASK_ROOT", "")

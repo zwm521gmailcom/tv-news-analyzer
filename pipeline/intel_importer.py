@@ -46,9 +46,16 @@ _UNFALSIFIABLE = re.compile(
     r"mood (improves|brightens)|confidence returns)",
     re.IGNORECASE,
 )
+# An observable condition names a number, a date, or a concrete public act.
+# A corporate or official *announcement* is just as checkable as a printed
+# figure, so verbs of disclosure count too — an earlier, narrower pattern
+# wrongly rejected "公开宣布推迟或取消债券发行", which is perfectly verifiable.
 _OBSERVABLE_HINT = re.compile(
-    r"(\d|%|高于|低于|超过|不及|公布|发布|决议|加息|降息|通过|否决|签署|生效|"
-    r"above|below|exceed|falls? under|release|publish|decision|vote|sign|"
+    r"(\d|%|高于|低于|超过|不及|维持|上调|下调|突破|跌破|区间|"
+    r"公布|发布|公告|宣布|声明|披露|确认|撤销|推迟|取消|暂停|恢复|"
+    r"决议|加息|降息|通过|否决|签署|生效|中断|停火|袭击|达成|"
+    r"above|below|exceed|falls? under|release|publish|announce|declar|confirm|"
+    r"withdraw|delay|cancel|suspend|resume|decision|vote|sign|halt|"
     r"rate (hike|cut)|prints?|comes? in)",
     re.IGNORECASE,
 )
