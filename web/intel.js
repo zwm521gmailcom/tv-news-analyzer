@@ -131,6 +131,21 @@
       ? '<div class="notice">证据已陈旧：以下结论只作历史机制解释，不代表当前状态。</div>' : '';
   }
 
+  async function loadReview() {
+    try {
+      const r = await fetch('/api/intel/review', { cache: 'no-store' });
+      if (!r.ok) return;
+      const d = await r.json();
+      if (!d.ok) return;
+      const c = d.counts || {};
+      const el = $('review-summary');
+      if (el) {
+        el.textContent = `待验证 ${c.pending || 0} · 已证实 ${c.confirmed || 0}`
+          + ` · 已推翻 ${c.refuted || 0} · 已过期 ${c.expired || 0}`;
+      }
+    } catch (e) { /* review panel is supplementary; never block the main view */ }
+  }
+
   async function load() {
     const params = new URLSearchParams();
     if (state.status) params.set('status', state.status);
@@ -153,6 +168,6 @@
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => { bind(); load(); });
-  } else { bind(); load(); }
+    document.addEventListener('DOMContentLoaded', () => { bind(); load(); loadReview(); });
+  } else { bind(); load(); loadReview(); }
 })();

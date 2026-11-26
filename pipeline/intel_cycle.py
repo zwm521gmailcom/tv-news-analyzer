@@ -260,3 +260,36 @@ def run_status(run_id: str) -> dict:
              "prepared" if files["task.json"] else "missing")
     return {"ok": True, "run_id": run_id, "stage": stage, "artifacts": files,
             "run_dir": str(run_dir)}
+
+# ── 情景复盘闭环（P4）──────────────────────────────────────────
+def sweep_expired_scenarios(*, today=None) -> dict:
+    """Mark past-due pending scenarios as expired.
+
+    Only `pending` rows are touched: a settled verdict is history and must never
+    be overwritten by a sweep. The due date itself is still open for review, so
+    only strictly earlier dates expire.
+    """
+    import sqlite3
+    from datetime import date as _date, datetime as _dt, timedelta as _td, timezone as _tz
+
+    bjt = _tz(_td(hours=8))
+    ref = today or _dt.now(bjt).date()
+    cutoff = ref.isoformat()
+
+    conn = sqlite3.connect(settings.DB_PATH, timeout=15)
+    try:
+        conn.execute("PRAGMA busy_timeout = 15000")
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.execute(
+            """UPDATE intel_scenarios
+               SET outcome='expired', resolved_at=?
+               WHERE outcome='pending' AND due_date IS NOT NULL AND due_date < ?""",
+            (int(time.time()), cutoff))
+        changed = cur.rowcount or 0
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {"ok": True, "expired": changed, "as_of": cutoff}

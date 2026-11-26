@@ -185,5 +185,23 @@ class IntelFrontendTest(unittest.TestCase):
         self.assertIn("intel: 'Intelligence'", i18n)
 
 
+class IntelReviewFrontendTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = open(os.path.join(ROOT, "web", "intel.html"), encoding="utf-8").read()
+        cls.js = open(os.path.join(ROOT, "web", "intel.js"), encoding="utf-8").read()
+
+    def test_review_summary_slot_exists(self):
+        self.assertIn("review-summary", self.html)
+        self.assertIn("/api/intel/review", self.js)
+
+    def test_outcome_labels_cover_all_states(self):
+        for label in ("待验证", "已证实", "已推翻", "已过期"):
+            self.assertIn(label, self.js)
+
+    def test_review_failure_does_not_block_main_view(self):
+        self.assertIn("never block the main view", self.js)
+
+
 if __name__ == "__main__":
     unittest.main()

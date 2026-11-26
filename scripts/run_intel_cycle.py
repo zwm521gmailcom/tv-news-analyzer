@@ -36,7 +36,8 @@ def main(argv: list[str] | None = None) -> int:
     from pipeline import intel_cycle
 
     parser = argparse.ArgumentParser(description="Intelligence narrative cycle")
-    parser.add_argument("command", choices=("prepare", "reason", "commit", "status", "run"))
+    parser.add_argument("command",
+                        choices=("prepare", "reason", "commit", "status", "run", "sweep"))
     parser.add_argument("--run-id")
     parser.add_argument("--date", help="business date YYYY-MM-DD (Asia/Shanghai)")
     parser.add_argument("--cutoff", type=int, help="input cutoff unix timestamp")
@@ -45,6 +46,11 @@ def main(argv: list[str] | None = None) -> int:
 
     business_date = args.date or datetime.now(BJT).strftime("%Y-%m-%d")
     cutoff = args.cutoff if args.cutoff is not None else int(time.time())
+
+    if args.command == "sweep":
+        out = intel_cycle.sweep_expired_scenarios()
+        _emit(out)
+        return 0 if out.get("ok") else 5
 
     if args.command == "prepare":
         out = intel_cycle.prepare_run(business_date=business_date, input_cutoff=cutoff)

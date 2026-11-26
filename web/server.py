@@ -599,6 +599,64 @@ def api_intel_thread(thread_id):
     return jsonify({"ok": True, "thread": rows[0]})
 
 
+@app.route("/api/intel/scenarios/<int:scenario_id>/outcome", methods=["POST"])
+def api_intel_scenario_outcome(scenario_id):
+    """Record a human verdict on a scenario, with its reason.
+
+    Updates the row in place — it never adds or removes history rows, and never
+    touches other scenarios. A verdict without a note is refused: an unexplained
+    confirmed/refuted is not a review.
+    """
+    payload = request.get_json(silent=True) or {}
+    outcome = str(payload.get("outcome") or "").strip().lower()
+    note = str(payload.get("note") or "").strip()
+    if outcome not in ("confirmed", "refuted", "pending", "expired"):
+        return jsonify({"ok": False, "error": "invalid_outcome"}), 400
+    if outcome in ("confirmed", "refuted") and not note:
+        return jsonify({"ok": False, "error": "note_required"}), 400
+
+    db = get_db()
+    try:
+        row = db.execute("SELECT scenario_id FROM intel_scenarios WHERE scenario_id=?",
+                         (scenario_id,)).fetchone()
+        if row is None:
+            return jsonify({"ok": False, "error": "scenario_not_found"}), 404
+        resolved = int(time.time()) if outcome in ("confirmed", "refuted") else None
+        db.execute(
+            """UPDATE intel_scenarios SET outcome=?, outcome_note=?, resolved_at=?
+               WHERE scenario_id=?""", (outcome, note or None, resolved, scenario_id))
+        db.commit()
+    finally:
+        db.close()
+    return jsonify({"ok": True, "scenario_id": scenario_id, "outcome": outcome})
+
+
+@app.route("/api/intel/review")
+def api_intel_review():
+    """Outcome tallies plus the scenarios awaiting a verdict."""
+    db = get_db()
+    try:
+        counts = {r["outcome"]: r["n"] for r in db.execute(
+            "SELECT outcome, COUNT(*) n FROM intel_scenarios GROUP BY outcome")}
+        due = [dict(r) for r in db.execute(
+            """SELECT s.scenario_id, s.thread_id, s.label, s.probability, s.due_date,
+                      s.outcome, s.trigger_conditions, s.falsifiers, t.title AS thread_title
+               FROM intel_scenarios s LEFT JOIN intel_threads t ON t.thread_id=s.thread_id
+               WHERE s.outcome IN ('pending','expired')
+               ORDER BY s.due_date LIMIT 100""")]
+    finally:
+        db.close()
+    for item in due:
+        for field in ("trigger_conditions", "falsifiers"):
+            try:
+                item[field] = json.loads(item.get(field) or "[]")
+            except (TypeError, ValueError):
+                item[field] = []
+    for key in ("pending", "confirmed", "refuted", "expired"):
+        counts.setdefault(key, 0)
+    return jsonify({"ok": True, "counts": counts, "awaiting": due})
+
+
 # ── Pages ─────────────────────────────────────────────────
 
 @app.route("/")
