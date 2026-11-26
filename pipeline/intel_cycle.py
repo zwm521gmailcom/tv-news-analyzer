@@ -247,6 +247,19 @@ def commit_run(run_id: str, result_path: Optional[str] = None) -> dict:
     receipt_path = run_dir / "receipt.json"
     _atomic_json(receipt_path, receipt)
     receipt["receipt_path"] = str(receipt_path)
+
+    # A manual commit of a run the auto-loop had failed must clear that stale
+    # failure, otherwise /system keeps reporting a problem already resolved.
+    try:
+        from pipeline import intel_auto
+
+        state = intel_auto.load_state()
+        if state.get(intel_auto.STATE_LAST_RUN_ID) == run_id:
+            intel_auto._save_state(intel_auto.STATE_LAST_STATUS, "ok")
+            intel_auto._save_state(intel_auto.STATE_LAST_ERROR, "")
+    except Exception:
+        pass
+
     return receipt
 
 

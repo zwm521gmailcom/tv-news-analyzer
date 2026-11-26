@@ -139,6 +139,10 @@ venv/bin/python3 scripts/run_intel_cycle.py run     # prepare → reason → com
 venv/bin/python3 scripts/run_intel_cycle.py sweep   # 标记过期情景
 ```
 
+自动更新是**可选的**：设置 `INTEL_AUTO_RUN=true` 后每天 04:10（Asia/Shanghai）
+推演一次。默认关闭，因为一次 run 约消耗 5.8 万 token。推理失败绝不影响新闻采集，
+当天已尝试过则不重试。运行状态见 `/system` 页面。
+
 推理 key 在调用时从 `~/.dsh/.credentials.yaml` 读取，**不存入本仓库**。
 
 ## 快速开始

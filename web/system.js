@@ -18,10 +18,6 @@
         desc: '入库后 create_task 后台抓详情（不阻塞主流程）',
         source: 'pipeline/orchestrator.py:43',
         status: 'active' },
-      { id: 'ai-insights', name: 'AI 洞察生成', freq: '6h 一次全局 / 04:00 周期',
-        desc: 'MiniMax-M3 调 generate() 生成 4 周期（daily/3day/weekly/monthly）+ global_narrative 每 6h 生成 24h 全局',
-        source: 'pipeline/period_insights.py + pipeline/global_narrative.py',
-        status: 'active' },
       { id: 'db-migrate', name: 'DB 自动迁移', freq: 'News 启动时',
         desc: 'init_db() 检查 schema + 自动加列（sector/country/corp_activity）',
         source: 'db/database.py',
@@ -128,10 +124,6 @@
       { id: 'cookie-expiry', name: 'Cookie 过期检测', freq: '—',
         desc: 'Cookie 静默失效 → 抓不到 Pro 内容无感知',
         source: 'core/cookie_manager.py（无）',
-        status: 'missing' },
-      { id: 'ai-cache', name: 'AI 叙事 hourly cache', freq: '—',
-        desc: '每整点重新生成浪费 API 费用，应加 24h 缓存',
-        source: 'pipeline/global_narrative.py（无）',
         status: 'missing' },
     ],
   };
@@ -242,6 +234,7 @@
       const r = await fetch('/api/system/ai_status');
       _aiStatusCache = await r.json();
       renderAiStatus();
+      renderIntelAuto();
     } catch (e) {
       console.error('loadAiStatus failed:', e);
       const t = (k) => (window.I18N ? window.I18N.t(k) : k);
@@ -277,27 +270,44 @@
       setText('aiKeySource', d.api_key_source || '');
     }
 
-    // 4 周期
-    const countSuffix = t('ai.period.count');
-    for (const p of ['daily', '3day', 'weekly', 'monthly']) {
-      const data = (d.periods || {})[p];
-      const cap = p.charAt(0).toUpperCase() + p.slice(1);
-      const countEl = document.getElementById(`aiPeriod${cap}Count`);
-      const timeEl  = document.getElementById(`aiPeriod${cap}Time`);
-      if (data) {
-        countEl.textContent = `${data.news_count.toLocaleString()} ${countSuffix}`;
-        timeEl.textContent  = `${t('ai.period.last_run')}：${timeAgo(data.generated_at)}`;
-        timeEl.classList.remove('never');
-      } else {
-        countEl.textContent = '—';
-        timeEl.textContent  = t('ai.period.never');
-        timeEl.classList.add('never');
+    // v1.3: 洞察模块已移除，这里只展示 provider 配置本身。
+  }
+
+  // ── 情报自动推演状态（v1.4）──
+  async function renderIntelAuto() {
+    const setText = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+    try {
+      const r = await fetch('/api/intel/auto_status', { cache: 'no-store' });
+      if (!r.ok) return;
+      const d = await r.json();
+      if (!d.ok) return;
+
+      const enabledEl = document.getElementById('intelAutoEnabled');
+      if (enabledEl) {
+        enabledEl.textContent = d.enabled ? '已开启' : '已关闭';
+        enabledEl.className = 'ai-card-value ' + (d.enabled ? 'green' : '');
       }
-    }
-    // 顶部 count
-    const totalCount = Object.values(d.periods || {}).filter(Boolean).length;
-    const countBadge = document.getElementById('aiCount');
-    if (countBadge) countBadge.textContent = `${totalCount}/4`;
+      const sch = d.schedule || {};
+      const hh = String(sch.hour ?? 4).padStart(2, '0');
+      const mm = String(sch.minute ?? 10).padStart(2, '0');
+      setText('intelAutoSchedule', `每日 ${hh}:${mm} · ${sch.timezone || 'Asia/Shanghai'}`);
+
+      setText('intelAutoLastAt', d.last_at
+        ? new Date(d.last_at * 1000).toLocaleString('zh-CN',
+            { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit',
+              hour: '2-digit', minute: '2-digit', hour12: false })
+        : '从未运行');
+      setText('intelAutoLastDate', d.last_date || '—');
+
+      const statusEl = document.getElementById('intelAutoStatus');
+      if (statusEl) {
+        const st = d.last_status;
+        statusEl.textContent = st === 'ok' ? '成功' : st === 'fail' ? '失败' : '—';
+        statusEl.className = 'ai-card-value ' + (st === 'ok' ? 'green' : st === 'fail' ? 'red' : '');
+      }
+      setText('intelAutoError', d.last_error || '');
+      setText('intelAutoModel', d.model || '—');
+    } catch (e) { /* supplementary panel; never block the system page */ }
   }
 
   // ── 启动 ──
@@ -310,7 +320,7 @@
   }
 
   // i18n 切换时重渲染
-  document.addEventListener('i18n:changed', () => { render(); renderAiStatus(); });
+  document.addEventListener('i18n:changed', () => { render(); renderAiStatus(); renderIntelAuto(); });
   // 每 60s 刷一次 AI 状态（用于显示"X 分钟前"等动态时间）
   setInterval(loadAiStatus, 60 * 1000);
 })();

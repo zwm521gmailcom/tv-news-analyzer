@@ -63,6 +63,7 @@ L3 展示层  web/intel.html · web/calendar.html
 | `pipeline/intel_packet.py` | 任务包 + SHA-256 |
 | `pipeline/intel_importer.py` | **唯一写入边界**：校验 + 单事务入库 |
 | `pipeline/intel_cycle.py` | prepare / reason / commit / status / sweep |
+| `pipeline/intel_auto.py` | 每日自动 run（默认关闭）+ 状态记录 |
 | `config/macro_calendar.py` | 内置宏观日历（带 `as_of`，超期标 needs_review） |
 | `pipeline/intel_schedule.py` | 新闻抽取日程 + 双源合并 + 日历↔叙事关联 |
 | `schemas/intel_*.schema.json` | task / narrative 契约 |
@@ -83,7 +84,33 @@ venv/bin/python3 scripts/run_intel_cycle.py sweep        # 标记过期情景
 ```
 
 产物落 `data/intel_jobs/<run_id>/`：`task.json` / `raw.json` / `result.json` / `receipt.json`。
-**raw.json 即使失败也保留**，便于离线复现同一输入。
+**raw.json 即使失败也保留**，便于离线复现同一输入——校验器修好后可以直接
+`commit --run-id`，不必重跑推理、不再花 token。
+
+#### 自动更新（v1.4）
+
+| 内容 | 是否自动 |
+|---|---|
+| 新闻采集 | ✅ 每 60 秒（`scheduler._poll_loop`） |
+| DB 备份 | ✅ 每日 03:00（`web/server.py`） |
+| L1 事件聚类/打分 | ✅ 每次请求现算，不落库 |
+| 内置宏观日历 | ✅ 每次请求按当天展开 |
+| **叙事推演** | ⚙️ **可选**：`INTEL_AUTO_RUN=true` 才启用 |
+| 情景过期标记 | ⚙️ 随自动 run 一起 sweep |
+
+```bash
+INTEL_AUTO_RUN=true      # 默认 false —— 一次 run 实测约 5.8 万 token
+INTEL_AUTO_HOUR=4        # 每日 04:10 Asia/Shanghai（避开 03:00 备份）
+INTEL_AUTO_MINUTE=10
+```
+
+`pipeline/intel_auto.py` + `scheduler._intel_auto_loop`：
+
+- **失败绝不影响新闻轮询**：循环自己吞掉所有异常，只记 `system_state`
+- **当天已尝试则不重试**（含失败），避免整日重试风暴
+- 错过的时间窗当天仍会补跑（20:00 重启不会跳过今天）
+- 状态见 `/system` 页面或 `GET /api/intel/auto_status`
+- 手工 `commit` 成功会自动清掉同一 run 的失败状态
 
 #### 推理通道实测约束（勿改）
 
@@ -257,7 +284,7 @@ tv-news-analyzer/
 | 加新 API | `web/server.py` | 不要忘了 PRG 返回格式 `jsonify({ok: True, ...})` |
 | 改 web 布局 | 各 HTML 文件共享的 `body { min-height: 100vh }` + `topbar { position: sticky; top: 0 }` 模式 | 见 `web/system.html` 作参考 |
 | 加新 i18n 键 | `web/i18n.js` 同时改 zh + en | `nav.*` 用于顶部 nav，`field.*` 用于配置字段 |
-| 改 scheduler | `pipeline/scheduler.py` | 仅新闻轮询；备份调度在 web/server.py；情报由 CLI 触发 |
+| 改 scheduler | `pipeline/scheduler.py` | 新闻轮询 + 可选情报自动 run；备份调度在 web/server.py |
 | 调情报打分 | `config/intel_weights.py` | 权重与配额；每个事件的分项得分都存库 |
 | 加宏观日程 | `config/macro_calendar.py` | 必须带真实日期 + `as_of`，不要编造 |
 | 加新 history 表 | `db/database.py` 加 DDL（`CREATE TABLE IF NOT EXISTS`） | `init_db()` 自动迁移 |

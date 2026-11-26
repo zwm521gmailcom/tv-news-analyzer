@@ -147,6 +147,11 @@ venv/bin/python3 scripts/run_intel_cycle.py run     # prepare → reason → com
 venv/bin/python3 scripts/run_intel_cycle.py sweep   # mark past-due scenarios
 ```
 
+Automatic refresh is **opt-in**: set `INTEL_AUTO_RUN=true` to reason once a
+day at 04:10 Asia/Shanghai. It is off by default because one run costs about
+58k tokens. An inference failure never disturbs news polling, and a day already
+attempted is not retried. Status is shown on `/system`.
+
 The inference key is read from `~/.dsh/.credentials.yaml` at call time and is
 never stored in this repository.
 

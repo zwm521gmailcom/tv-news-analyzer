@@ -657,6 +657,33 @@ def api_intel_review():
     return jsonify({"ok": True, "counts": counts, "awaiting": due})
 
 
+@app.route("/api/intel/auto_status")
+def api_intel_auto_status():
+    """Auto-run configuration and the last attempt's outcome."""
+    from pipeline import intel_auto
+
+    state = intel_auto.load_state()
+    try:
+        last_at = int(state.get(intel_auto.STATE_LAST_AT) or 0) or None
+    except (TypeError, ValueError):
+        last_at = None
+    return jsonify({
+        "ok": True,
+        "enabled": intel_auto.is_enabled(),
+        "schedule": {
+            "hour": getattr(_settings, "INTEL_AUTO_HOUR", 4),
+            "minute": getattr(_settings, "INTEL_AUTO_MINUTE", 10),
+            "timezone": "Asia/Shanghai",
+        },
+        "last_date": state.get(intel_auto.STATE_LAST_DATE),
+        "last_at": last_at,
+        "last_status": state.get(intel_auto.STATE_LAST_STATUS),
+        "last_error": state.get(intel_auto.STATE_LAST_ERROR) or "",
+        "last_run_id": state.get(intel_auto.STATE_LAST_RUN_ID),
+        "model": getattr(_settings, "INTEL_MODEL", ""),
+    })
+
+
 # ── Pages ─────────────────────────────────────────────────
 
 @app.route("/")

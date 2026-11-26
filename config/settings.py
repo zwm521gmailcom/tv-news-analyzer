@@ -78,3 +78,10 @@ INTEL_MAX_TOKENS: int = int(os.getenv("INTEL_MAX_TOKENS", "24000"))
 INTEL_TIMEOUT_SECONDS: int = int(os.getenv("INTEL_TIMEOUT_SECONDS", "300"))
 # 任务包 / 原始响应 / 结果 / receipt 的落盘根目录（gitignored）。
 INTEL_TASK_ROOT: str = os.getenv("INTEL_TASK_ROOT", "")
+
+# 每日自动推演。**默认关闭**：一次 run 实测约 5.8 万 token，需显式开启。
+# 开启后每天 INTEL_AUTO_HOUR:INTEL_AUTO_MINUTE（Asia/Shanghai）跑一次并 sweep。
+# 失败只记 system_state，不影响新闻轮询；当天已尝试则不再重试。
+INTEL_AUTO_RUN: bool = os.getenv("INTEL_AUTO_RUN", "").lower() in ("1", "true", "yes")
+INTEL_AUTO_HOUR: int = int(os.getenv("INTEL_AUTO_HOUR", "4"))
+INTEL_AUTO_MINUTE: int = int(os.getenv("INTEL_AUTO_MINUTE", "10"))

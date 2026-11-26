@@ -46,19 +46,56 @@ _UNFALSIFIABLE = re.compile(
     r"mood (improves|brightens)|confidence returns)",
     re.IGNORECASE,
 )
-# An observable condition names a number, a date, or a concrete public act.
-# A corporate or official *announcement* is just as checkable as a printed
-# figure, so verbs of disclosure count too — an earlier, narrower pattern
-# wrongly rejected "公开宣布推迟或取消债券发行", which is perfectly verifiable.
-_OBSERVABLE_HINT = re.compile(
-    r"(\d|%|高于|低于|超过|不及|维持|上调|下调|突破|跌破|区间|"
-    r"公布|发布|公告|宣布|声明|披露|确认|撤销|推迟|取消|暂停|恢复|"
-    r"决议|加息|降息|通过|否决|签署|生效|中断|停火|袭击|达成|"
-    r"above|below|exceed|falls? under|release|publish|announce|declar|confirm|"
-    r"withdraw|delay|cancel|suspend|resume|decision|vote|sign|halt|"
-    r"rate (hike|cut)|prints?|comes? in)",
+# Observability check.
+#
+# A whitelist of verbs was tried first and rejected two perfectly verifiable
+# conditions in production ("公开宣布推迟或取消债券发行", "英国央行明确称…").
+# Enumerating every way an official can speak is a losing game, so the test is
+# inverted: a condition is acceptable when it is *anchored* — it names a number,
+# a date, a named institution/instrument, or an explicit public act — and is not
+# merely a mood statement. The unobservable blacklist stays strict.
+_ANCHOR_NUMBER = re.compile(r"\d")
+_ANCHOR_DATE = re.compile(r"(\d{4}-\d{2}-\d{2}|\d{1,2}\s*月|季度|月底|年末|周[一二三四五六日])")
+_ANCHOR_ACTOR = re.compile(
+    r"(央行|美联储|财政部|统计局|海关|证监会|银保监|交易所|政府|国会|议会|法院|"
+    r"标普|穆迪|惠誉|OPEC|IMF|WTO|USTR|BLS|BEA|Fed|ECB|BOJ|BOK|PBOC|"
+    r"FOMC|Eurostat|公司|集团|银行|官方|监管)",
     re.IGNORECASE,
 )
+_ANCHOR_ACT = re.compile(
+    r"(公布|发布|公告|宣布|声明|披露|确认|否认|称|表态|指出|警告|批准|否决|"
+    r"通过|签署|生效|撤销|推迟|取消|暂停|恢复|中断|停火|袭击|达成|上调|下调|"
+    r"维持|加息|降息|评级|观察|制裁|豁免|加征|实施|拍卖|招标|交割|到期|"
+    r"announce|declar|confirm|deny|state[sd]?|say[sd]?|warn|approve|reject|"
+    r"vote|sign|withdraw|delay|cancel|suspend|resume|halt|release|publish|"
+    r"upgrade|downgrade|impose|lift|hold|hike|cut)",
+    re.IGNORECASE,
+)
+# A negative existence claim ("no written trade agreement", "no downgrade") is
+# just as checkable as a positive one: you can look and see whether it exists.
+_ANCHOR_ABSENCE = re.compile(
+    r"(无|没有|未|不曾|尚未|不存在|缺少)\s*\S{0,12}?"
+    r"(协议|公告|声明|通知|评级|下调|上调|中断|袭击|推迟|取消|变更|调整|"
+    r"发行|拍卖|会议|决议|数据|报告|批准|豁免|制裁|停火|恢复)",
+    re.IGNORECASE,
+)
+_ANCHOR_MARKET = re.compile(
+    r"(收盘|盘中|收益率|库存|产量|出口|进口|订单|利润|营收|同比|环比|增速|"
+    r"股价|指数|汇率|利率|通胀|失业|就业|GDP|CPI|PCE|PMI|非农)",
+    re.IGNORECASE,
+)
+
+
+def _is_observable(text: str) -> bool:
+    """Anchored to something a reader could go and check."""
+    body = str(text or "")
+    if _UNFALSIFIABLE.search(body):
+        return False
+    return bool(_ANCHOR_NUMBER.search(body) or _ANCHOR_DATE.search(body)
+                or _ANCHOR_ACTOR.search(body) or _ANCHOR_ACT.search(body)
+                or _ANCHOR_MARKET.search(body) or _ANCHOR_ABSENCE.search(body))
+
+
 _PRESENT_TENSE = re.compile(r"(当前|目前|正在|眼下|此刻|\bcurrently\b|\bright now\b|\bis now\b)")
 
 
@@ -178,7 +215,7 @@ def validate_result(packet: dict, result: dict) -> dict:
                     _require(bool(text), f"scenario[{si}].{field} has an empty entry")
                     _require(not _UNFALSIFIABLE.search(text),
                              f"scenario[{si}].{field} is not observable: {text}")
-                    _require(bool(_OBSERVABLE_HINT.search(text)),
+                    _require(_is_observable(text),
                              f"scenario[{si}].{field} must state an observable condition: {text}")
         _require(abs(total - 1.0) <= PROBABILITY_TOLERANCE,
                  f"threads[{ti}] scenario probabilities must sum to 1.0 (got {total:.3f})")

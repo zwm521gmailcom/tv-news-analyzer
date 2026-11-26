@@ -148,11 +148,10 @@ body { background: var(--bg-primary); color: var(--text-primary); font-family: v
 
   <div class="system-summary" id="systemSummary"></div>
 
-  <!-- AI 洞察管理 -->
+  <!-- AI Provider 配置 -->
   <section class="system-section">
     <div class="section-header">
-      <h2><span data-i18n="ai.section_title">🤖 AI 洞察管理</span></h2>
-      <span class="section-count" id="aiCount">—</span>
+      <h2><span data-i18n="ai.section_title">🤖 AI Provider 配置</span></h2>
     </div>
 
     <div class="ai-grid" id="aiConfigGrid">
@@ -166,14 +165,30 @@ body { background: var(--bg-primary); color: var(--text-primary); font-family: v
       </div>
     </div>
 
-    <div class="section-header" style="margin-top:20px;">
-      <h2 style="font-size:14px;"><span data-i18n="ai.period.title">多周期洞察</span></h2>
+    <div class="section-header" style="margin-top:18px;">
+      <h2>🧭 情报自动推演</h2>
     </div>
-    <div class="ai-period-grid" id="aiPeriodGrid">
-      <div class="ai-period-card"><div class="ai-period-name" data-i18n="ai.period.daily">每日</div><div class="ai-period-count" id="aiPeriodDailyCount">—</div><div class="ai-period-time" id="aiPeriodDailyTime">—</div></div>
-      <div class="ai-period-card"><div class="ai-period-name" data-i18n="ai.period.3day">3 日</div><div class="ai-period-count" id="aiPeriod3dayCount">—</div><div class="ai-period-time" id="aiPeriod3dayTime">—</div></div>
-      <div class="ai-period-card"><div class="ai-period-name" data-i18n="ai.period.weekly">每周</div><div class="ai-period-count" id="aiPeriodWeeklyCount">—</div><div class="ai-period-time" id="aiPeriodWeeklyTime">—</div></div>
-      <div class="ai-period-card"><div class="ai-period-name" data-i18n="ai.period.monthly">每月</div><div class="ai-period-count" id="aiPeriodMonthlyCount">—</div><div class="ai-period-time" id="aiPeriodMonthlyTime">—</div></div>
+    <div class="ai-grid" id="intelAutoGrid">
+      <div class="ai-card">
+        <div class="ai-card-label">自动运行</div>
+        <div class="ai-card-value" id="intelAutoEnabled">—</div>
+        <div class="ai-card-meta" id="intelAutoSchedule">—</div>
+      </div>
+      <div class="ai-card">
+        <div class="ai-card-label">上次运行</div>
+        <div class="ai-card-value" id="intelAutoLastAt">—</div>
+        <div class="ai-card-meta" id="intelAutoLastDate">—</div>
+      </div>
+      <div class="ai-card">
+        <div class="ai-card-label">上次结果</div>
+        <div class="ai-card-value" id="intelAutoStatus">—</div>
+        <div class="ai-card-meta" id="intelAutoError"></div>
+      </div>
+      <div class="ai-card">
+        <div class="ai-card-label">推理模型</div>
+        <div class="ai-card-value purple mono" style="font-size:12px;" id="intelAutoModel">—</div>
+        <div class="ai-card-meta">一次约 5.8 万 token</div>
+      </div>
     </div>
 
     <div class="ai-note" id="aiNote">

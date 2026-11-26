@@ -256,5 +256,36 @@ class TransactionalImportTest(unittest.TestCase):
         self.assertEqual(threads, 1, "same slug continues one thread across runs")
 
 
+class ObservabilityRegressionTest(unittest.TestCase):
+    """Both of these were wrongly rejected in production by a verb whitelist."""
+
+    def test_production_false_positives_now_accepted(self):
+        from pipeline.intel_importer import _is_observable
+
+        for text in (
+            "任何超大规模企业公开宣布推迟或取消原定AI相关债券发行",
+            "英国央行明确称AI融资未对主权债市场产生可观测外溢",
+            "标普在2026-12-31前撤销英伟达信用观察负面并确认投资级评级",
+            "OPEC+会议决定维持现有产量配额",
+            "美国贸易代表办公室宣布最终税率",
+            "无任何书面贸易协议",
+            "2027-01-31前英伟达评级未被下调且无AI相关债券发行推迟或取消公告",
+        ):
+            self.assertTrue(_is_observable(text), text)
+
+    def test_mood_statements_still_rejected(self):
+        from pipeline.intel_importer import _is_observable
+
+        for text in ("市场情绪转好", "投资者信心恢复", "sentiment improves",
+                     "市场氛围改善"):
+            self.assertFalse(_is_observable(text), text)
+
+    def test_unanchored_vagueness_rejected(self):
+        from pipeline.intel_importer import _is_observable
+
+        for text in ("情况变得更好", "事情有所变化", "things get better"):
+            self.assertFalse(_is_observable(text), text)
+
+
 if __name__ == "__main__":
     unittest.main()
