@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tv-news-intel-narrative/v1",
+  "type": "object",
+  "required": ["protocol", "run_id", "input_hash", "generated_at", "threads"],
+  "additionalProperties": false,
+  "properties": {
+    "protocol": {"const": "tv-news-intel-narrative/v1"},
+    "run_id": {"type": "string", "minLength": 1},
+    "input_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "generated_at": {"type": "integer", "minimum": 1},
+    "notes": {"type": "string"},
+    "threads": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["slug", "title", "status", "summary", "mechanism", "links", "scenarios"],
+        "additionalProperties": false,
+        "properties": {
+          "thread_id": {"type": "string"},
+          "slug": {"type": "string", "minLength": 1},
+          "title": {"type": "string", "minLength": 1},
+          "status": {"enum": ["emerging", "developing", "resolving", "dormant"]},
+          "summary": {"type": "string", "minLength": 1},
+          "mechanism": {"type": "string", "minLength": 1},
+          "affected_symbols": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["symbol"],
+              "properties": {
+                "symbol": {"type": "string"},
+                "direction": {"type": "string"},
+                "channel": {"type": "string"},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1}
+              }
+            }
+          },
+          "watch_points": {"type": "array", "items": {"type": "string"}},
+          "links": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["seq", "kind", "claim", "evidence_news_ids", "confidence"],
+              "additionalProperties": false,
+              "properties": {
+                "seq": {"type": "integer", "minimum": 1},
+                "kind": {"enum": ["trigger", "mechanism", "impact", "second_order"]},
+                "claim": {"type": "string", "minLength": 1},
+                "evidence_news_ids": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1}
+              }
+            }
+          },
+          "scenarios": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["label", "probability", "narrative", "trigger_conditions", "falsifiers", "due_date"],
+              "additionalProperties": false,
+              "properties": {
+                "label": {"type": "string", "minLength": 1},
+                "probability": {"type": "number", "minimum": 0, "maximum": 1},
+                "narrative": {"type": "string", "minLength": 1},
+                "trigger_conditions": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+                "falsifiers": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+                "due_date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
