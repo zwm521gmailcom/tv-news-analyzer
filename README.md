@@ -2,7 +2,7 @@
 
 # TradingView News Analyzer
 
-> A local-first market information workbench: collect bilingual TradingView news, preserve the raw data in SQLite, evaluate information quality over time, compare asset prices with historical baselines, connect related events, and observe isolated AI insight and paper-trading workflows.
+> A local-first market information workbench: collect bilingual TradingView news, preserve the raw data in SQLite, evaluate information quality over time, evaluate information quality over time, and reason about what the news means.
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Flask](https://img.shields.io/badge/Web-Flask-000000?logo=flask&logoColor=white)](https://flask.palletsprojects.com/)
@@ -20,10 +20,9 @@ TradingView news
        ▼
  bilingual fetch → raw SQLite archive → web/terminal views
                               │
-          ┌───────────────────┼───────────────────┐
-          ▼                   ▼                   ▼
-   information              asset premium       AI workflows
-   evaluation               monitoring           insights + paper trading
+                    ▼
+             information
+             evaluation
 ```
 
 The raw news table is append-only in the application flow. Analytics and AI outputs are derived views, so they can be inspected without replacing the source records.
@@ -33,16 +32,12 @@ The raw news table is append-only in the application flow. Analytics and AI outp
 | Route | Purpose |
 |---|---|
 | `/` | Live bilingual news board with time, language, market, symbol, provider, and search filters. |
+| `/intel` | Narrative reasoning: causal chains, transmission, and falsifiable scenarios. |
+| `/calendar` | Forward-looking schedule of important events and scenario verification points. |
 | `/analytics` | Information evaluation: exact time window, coverage quality, volume, urgency, market mix, source concentration, rankings, and historical baselines. |
-| `/premium` | Relative premium monitor for up to 550 registered assets across 16 categories, with country exposure and core/all-asset views. |
-| `/timeline` | AI period insights and the independent global narrative timeline. |
-| `/graph` | 2D relationship graph for news, events, markets, providers, and symbols. |
-| `/graph3d` | 3D exploration of the relationship network. |
-| `/trade` | Observation dashboard for autonomous paper-trading decisions, positions, history, and reflection. |
 | `/system` | Runtime, database, AI configuration, and scheduled-role status. |
 | `/backup` | Manual database backup and restore management. Backups are not automatically deleted. |
 | `/config/backfill` | Read-only configuration and backfill controls. |
-| `/history` | Historical AI period-insight records and continuity comparisons. |
 
 ## Feature tour
 
@@ -56,18 +51,6 @@ These screenshots are stored in the repository and show the principal workflow.
 Collect and inspect bilingual news while retaining the original provider, language, market, and symbol fields.
 </td>
 <td width="50%" valign="top">
-<strong>📈 Asset premium · <code>/premium</code></strong><br>
-<img src="docs/screenshots/04-premium.png" alt="Asset premium monitor" width="100%"><br>
-Compare the current price with 200D, 300D, 365D, 400D, and 500D historical baselines.
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<strong>🕒 AI insights · <code>/timeline</code></strong><br>
-<img src="docs/screenshots/03-timeline.png" alt="AI insights timeline" width="100%"><br>
-Review period continuity and cross-region global narratives with time-bounded evidence.
-</td>
-<td width="50%" valign="top">
 <strong>📊 Information evaluation · <code>/analytics</code></strong><br>
 <img src="docs/screenshots/02-analytics.png" alt="Information evaluation dashboard" width="100%"><br>
 Separate current-window information quality from full-history daily, weekly, and monthly baselines.
@@ -75,26 +58,23 @@ Separate current-window information quality from full-history daily, weekly, and
 </tr>
 <tr>
 <td width="50%" valign="top">
-<strong>🕸️ Relationship graph · <code>/graph</code></strong><br>
-<img src="docs/screenshots/05-graph.png" alt="Relationship graph" width="100%"><br>
-Explore connections between events, providers, markets, and instruments.
+<strong>🖥️ System · <code>/system</code></strong><br>
+<img src="docs/screenshots/07-system.png" alt="System overview" width="100%"><br>
+Inspect runtime, database, provider configuration, and background jobs.
 </td>
 <td width="50%" valign="top">
-<strong>🤖 AI paper trading · <code>/trade</code></strong><br>
-<img src="docs/screenshots/trade-dashboard.png" alt="AI paper trading dashboard" width="100%"><br>
-Observe the five-role decision, execution, review, summary, and reflection loop.
+<strong>💾 Backups · <code>/backup</code></strong><br>
+<img src="docs/screenshots/08-backup.png" alt="Backup management" width="100%"><br>
+Manual database backup and restore. Backups are never deleted automatically.
 </td>
 </tr>
 </table>
 
 Additional page references:
 
-- [3D graph](docs/screenshots/06-graph3d.png)
 - [System overview](docs/screenshots/07-system.png)
 - [Backup management](docs/screenshots/08-backup.png)
-- [AI insight history](docs/screenshots/09-history.png)
 - [Configuration and backfill](docs/screenshots/10-config.png)
-- [Trade decisions](docs/screenshots/trade-decisions.png), [positions](docs/screenshots/trade-positions.png), [history](docs/screenshots/trade-history.png), and [reflection](docs/screenshots/trade-reflection.png)
 
 ## Information evaluation
 
@@ -108,78 +88,67 @@ Additional page references:
 - Daily, weekly, and monthly charts are explicitly labeled as full-history baselines; they are not silently filtered to the selected hour window.
 - Records that cannot be classified are shown as `Unclassified`, not presented as a real market.
 
-## Asset premium monitoring
+## Module status
 
-`/premium` maintains a category-based registry with a target of up to 550 unique assets. The live valid count can be lower when a provider has no usable price history.
+Four modules were removed in v1.3:
 
-The registry currently separates:
+- **Autonomous paper trading** (Advisor/Executor/Closer/Summarizer/Reflector, `/trade`,
+  and every `/api/trade/*` endpoint). Its four tables (`trade_decisions`,
+  `trade_positions`, `trade_history`, `strategy_adjustments`) are retained with
+  their historical rows.
+- **Relationship graph and event tagging** (`/graph`, `/graph3d`,
+  `/api/event_graph`, `/api/geo_news`, `/api/hourly_events`,
+  `/api/timeline_narrative`, `/api/premium/events/*`, and the
+  `event_pipeline` / `news_event_tagger` writers). The related tables
+  (`geo_events`, `event_summaries`, `event_relations`, `news_event_tags`,
+  `region_narratives`, `hour_causal_narratives`) were retained at that point;
+  the last two were later dropped together with the insight module.
 
-`Stock indices` · `broad equity ETFs` · `sector ETFs` · `country/region ETFs` · `sovereign bonds and rates` · `credit` · `REITs` · `agricultural commodities` · `commodity ETFs` · `precious metals` · `energy` · `industrial metals` · `FX` · `crypto spot` · `crypto ETPs` · `volatility and alternatives`
+The first two removals added no `DROP TABLE` or `DELETE`.
 
-The page provides:
+- **Asset premium** (`/premium`, every `/api/premium/*` endpoint, the asset
+  registry, and the 03:30 snapshot job). Unlike the two modules above, its
+  `asset_premium` table was **dropped** (8,331 rows of history); a full database
+  backup and an SQL dump were taken first under `backups/premium_removed_*`.
+- **Legacy AI insights** (`/timeline`, `/history`, both old insight engines, every
+  `/api/insights/*` and `/api/global_narrative*` endpoint, and the whole Codex
+  daily-task chain including `schemas/` and `ai_job_runs`). Six tables were
+  **dropped**; full backups are under `backups/insights_removed_*`. The site
+  replaced in v1.4 by the intelligence board below.
 
-- Country/exposure filtering scoped to the monitored registry, including China exposure.
-- `All assets` and `Core assets` views.
-- Clear Chinese display names together with the original ticker.
-- Current price and five historical baselines: 200D, 300D, 365D, 400D, and 500D.
-- Category cards, data-quality status, and detail rows that follow the selected filter.
+## Intelligence board (v1.4)
 
-The displayed premium is a historical deviation from the selected baseline, not a claim about intrinsic value:
+Two complementary columns replace the removed insight module:
 
-```text
-premium = (current price - historical baseline) / historical baseline × 100%
-```
-
-Price acquisition uses multiple fallbacks, including yfinance, Binance, Stooq, CoinGecko, Frankfurter, Google Finance, and FRED where applicable. Missing prices remain missing; the system does not fabricate a value.
-
-## Two isolated AI systems
-
-The insight engine keeps period analysis and global narrative analysis separate at the prompt, history, output, and API layers.
-
-| System | Window | Schedule | Main output |
-|---|---|---|---|
-| Period insights | 1d / 3d / 7d / 30d | Daily around 04:00 | Summary, themes, sector views, and new/continued/resolved status. |
-| Global narrative | Rolling 24h across regions | Every 6h | Cross-market viewpoints and event relationships. |
-
-Both systems apply the same data-quality principles without sharing context:
-
-- Every news item sent to the model carries an absolute timestamp and relative age.
-- Numeric claims are anchored to the relevant news time; newer conflicting observations take precedence.
-- Historical context is injected according to the system’s own rules.
-- Generation failures are exposed as failures. The application does not silently invent an insight.
-
-## Autonomous paper trading
-
-The trade workflow is an observation-only paper-trading loop. It does not connect to a broker and does not place real orders.
-
-```text
-04:00 period insights → 04:01 Advisor → Executor
-                                      │
-                         every 6h     ▼
-                                  Closer → Summarizer
-                                      ▲
-                         daily 23:00 │
-                                  Reflector
-```
-
-| Role | Responsibility |
+| Column | Question it answers |
 |---|---|
-| Advisor | Creates per-ticker recommendations from the current insight context. |
-| Executor | Applies risk checks and simulates fills using daily prices. |
-| Closer | Reviews open positions every 6h and applies hard close conditions. |
-| Summarizer | Records what worked, what did not, and reusable tags. |
-| Reflector | Reviews recent trade history and writes adjustments for the next cycle. |
+| `/intel` | What does this mean, and what happens next? |
+| `/calendar` | When will it happen, and which day settles the disagreement? |
 
-Default hard limits are:
+**Three layers.** A deterministic Python layer clusters news into events, scores
+them explainably, and selects ~40 pieces of evidence — measured, the last 48h
+holds ~900 stories totalling ~350k tokens, far beyond one model call. Only then
+does `deepseek-v4.1-flash-1017` reason over the bundle. Its JSON is validated
+before a single-transaction commit.
 
-| Limit | Default |
-|---|---:|
-| Per-position notional | `$100` |
-| Per-ticker open notional | `$500` |
-| Daily realized-loss circuit breaker | `-$300` |
-| Position-count cap | Unlimited (`MAX_POSITIONS=0`) |
+**Every claim is checkable.** Each causal link cites real news ids; each scenario
+carries both trigger conditions and falsifiers, with a due date for review.
+Results that cannot be tied to the exact input packet, or that state an
+unobservable condition, are rejected outright.
 
-Use the emergency pause endpoint from the trade page or API when the AI workflow must stop. No user confirmation is required for the autonomous paper-trading loop; the user remains the observer and emergency operator.
+**The calendar merges two sources**: a maintained macro calendar (FOMC, CPI,
+payrolls, central banks) plus events extracted from news (option expiries,
+upgrades, hearings). Approximate dates are labelled; unverified schedules are
+flagged rather than presented as fact.
+
+```bash
+export HTTP_PROXY=http://127.0.0.1:7897 HTTPS_PROXY=http://127.0.0.1:7897
+venv/bin/python3 scripts/run_intel_cycle.py run     # prepare → reason → commit
+venv/bin/python3 scripts/run_intel_cycle.py sweep   # mark past-due scenarios
+```
+
+The inference key is read from `~/.dsh/.credentials.yaml` at call time and is
+never stored in this repository.
 
 ## Quick start
 
@@ -201,7 +170,7 @@ python -m pip install -r requirements.txt
 cp .env.example .env
 ```
 
-At minimum, review `TV_FETCH_LANGS`. For AI generation, set `MINIMAX_API_KEY`. Set `HTTP_PROXY` only when your network requires it. Authentication is optional:
+At minimum, review `TV_FETCH_LANGS`. Set `HTTP_PROXY` when your network requires it (TradingView is unreachable from mainland China without one). `MINIMAX_*` remains only as provider configuration shown on `/system`; no AI output is produced today. Authentication is optional:
 
 - Leave `data/cookies.txt` absent or empty for anonymous collection.
 - Paste browser cookies into `data/cookies.txt` when authenticated TradingView access is needed.
@@ -228,8 +197,6 @@ bash tvnews.sh stop
 |---|---|---|
 | `TV_FETCH_LANGS` | Languages fetched concurrently | `en,zh-Hans` |
 | `HTTP_PROXY` | Optional HTTP/HTTPS proxy | empty |
-| `MINIMAX_API_KEY` | Enables MiniMax-backed insights/trade reasoning | empty |
-| `MINIMAX_MODEL` | AI model name | `MiniMax-M3` |
 | `FETCH_STORY_BODY` | Fetch full story body in the background | `false` |
 | `ENABLE_PRICE_TRACKER` | Enable optional TradingView WebSocket price tracker | `false` |
 | `MAX_POSITION_USD` | Maximum simulated position size | `100` |
@@ -252,8 +219,6 @@ python run.py --once
 python scripts/backfill_raw_fields.py --dry-run
 python scripts/backfill_story_body.py --limit 500 --delay 1
 
-# Recheck missing premium snapshots
-python -m scripts.backfill_missing_premium --dry-run
 ```
 
 Useful read-only endpoints include:
@@ -265,10 +230,6 @@ Useful read-only endpoints include:
 | `/api/analytics?hours=24` | Current information-quality window and series. |
 | `/api/analytics/period?type=day` | Full-history period baseline. |
 | `/api/runtime` | Anonymous/Cookie runtime status. |
-| `/api/insights/*` | Period-insight reads and generation. |
-| `/api/global_narrative*` | Global narrative reads and generation. |
-| `/api/premium/*` | Premium registry, snapshots, category, and country views. |
-| `/api/trade/*` | Paper-trading status, decisions, positions, history, reflection, pause, and resume. |
 
 ## Data and privacy
 
@@ -291,9 +252,9 @@ tv-news-analyzer/
 ├── run.py                         # terminal collector and query entry point
 ├── tvnews.sh                      # start / stop / status / restart
 ├── config/settings.py             # environment-backed settings
-├── core/                          # fetchers, prices, premium registry, risk guard
+├── core/                          # fetchers, prices, rate limiting, cookies
 ├── db/                            # SQLite schema, models, repository
-├── pipeline/                      # collection, insights, scheduler, paper trading
+├── pipeline/                      # collection, orchestrator, scheduler (news polling only)
 ├── display/console.py             # terminal output
 ├── web/                           # Flask server, pages, shared UI, analytics
 ├── scripts/                       # init, backfill, snapshot, sync, launch helpers
@@ -310,7 +271,7 @@ node --check web/analytics.js
 git diff --check
 ```
 
-The project is intended for local research and monitoring. News coverage, vendor availability, historical baselines, and AI output quality can all be incomplete. Neither the premium percentage nor the paper-trading output is investment advice.
+The project is intended for local research and monitoring. News coverage and vendor availability can be incomplete. Nothing here is investment advice.
 
 ## License
 

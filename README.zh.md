@@ -2,7 +2,7 @@
 
 # TradingView News Analyzer
 
-> 一个本地优先的市场信息工作台：抓取 TradingView 双语新闻，使用 SQLite 保存原始数据，评估信息质量与时间变化，比较资产相对历史基线的溢价，探索事件关系，并观察相互隔离的 AI 洞察与模拟交易流程。
+> 一个本地优先的市场信息工作台：抓取 TradingView 双语新闻，使用 SQLite 保存原始数据，评估信息质量随时间的变化，并推演新闻背后的含义。
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Flask](https://img.shields.io/badge/Web-Flask-000000?logo=flask&logoColor=white)](https://flask.palletsprojects.com/)
@@ -22,8 +22,8 @@ TradingView 新闻
                               │
           ┌───────────────────┼───────────────────┐
           ▼                   ▼                   ▼
-      信息评估              资产溢价              AI 工作流
-      与时间序列            与历史基线            洞察 + 模拟交易
+      信息评估                                  AI 工作流
+      与时间序列
 ```
 
 应用主流程对原始新闻采用追加式保存。分析和 AI 输出都是派生视图，可以在不替换原始记录的情况下单独核验。
@@ -33,16 +33,12 @@ TradingView 新闻
 | 路由 | 用途 |
 |---|---|
 | `/` | 双语实时新闻看板，支持时间、语言、市场、标的、来源和搜索筛选。 |
+| `/intel` | 叙事推演：因果链、影响传导与可证伪情景。 |
+| `/calendar` | 重要事项时间表与情景验证点。 |
 | `/analytics` | 信息评估：精确时间窗口、覆盖质量、新闻量、紧急度、市场结构、来源集中度、排行和历史基线。 |
-| `/premium` | 最多 550 个注册资产、16 类资产的相对溢价监控，支持国家/地区和核心资产筛选。 |
-| `/timeline` | AI 周期洞察与独立的全局叙事时间线。 |
-| `/graph` | 新闻、事件、市场、来源和标的的二维关系图。 |
-| `/graph3d` | 关系网络的三维探索。 |
-| `/trade` | AI 自主模拟交易的决策、持仓、历史和反思观察面板。 |
 | `/system` | 运行状态、数据库、AI 配置和定时角色状态。 |
 | `/backup` | 手动数据库备份与恢复；备份不会自动删除。 |
 | `/config/backfill` | 配置和回填参数查看。 |
-| `/history` | AI 周期洞察历史和连续性对比。 |
 
 ## 核心功能图片导览
 
@@ -56,18 +52,6 @@ TradingView 新闻
 采集并查看双语新闻，同时保留来源、语言、市场和标的原始字段。
 </td>
 <td width="50%" valign="top">
-<strong>📈 资产溢价 · <code>/premium</code></strong><br>
-<img src="docs/screenshots/04-premium.png" alt="资产溢价监控" width="100%"><br>
-将当前价格与 200D、300D、365D、400D、500D 历史基线进行比较。
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<strong>🕒 AI 洞察 · <code>/timeline</code></strong><br>
-<img src="docs/screenshots/03-timeline.png" alt="AI 洞察时间线" width="100%"><br>
-基于有时间锚点的证据查看周期连续性和跨区域全局叙事。
-</td>
-<td width="50%" valign="top">
 <strong>📊 信息评估 · <code>/analytics</code></strong><br>
 <img src="docs/screenshots/02-analytics.png" alt="信息评估分析台" width="100%"><br>
 将当前窗口的信息质量与全历史日、周、月基线分开查看。
@@ -75,26 +59,23 @@ TradingView 新闻
 </tr>
 <tr>
 <td width="50%" valign="top">
-<strong>🕸️ 关系图谱 · <code>/graph</code></strong><br>
-<img src="docs/screenshots/05-graph.png" alt="关系图谱" width="100%"><br>
-探索事件、来源、市场和标的之间的关系。
+<strong>🖥️ 系统 · <code>/system</code></strong><br>
+<img src="docs/screenshots/07-system.png" alt="系统总览" width="100%"><br>
+查看运行时、数据库、provider 配置和后台任务。
 </td>
 <td width="50%" valign="top">
-<strong>🤖 AI 模拟交易 · <code>/trade</code></strong><br>
-<img src="docs/screenshots/trade-dashboard.png" alt="AI 模拟交易面板" width="100%"><br>
-观察 Advisor、Executor、Closer、Summarizer、Reflector 五角色闭环。
+<strong>💾 备份 · <code>/backup</code></strong><br>
+<img src="docs/screenshots/08-backup.png" alt="备份管理" width="100%"><br>
+手工数据库备份与恢复。备份永不自动删除。
 </td>
 </tr>
 </table>
 
 其他页面截图：
 
-- [3D 图谱](docs/screenshots/06-graph3d.png)
 - [系统总览](docs/screenshots/07-system.png)
 - [备份管理](docs/screenshots/08-backup.png)
-- [AI 洞察历史](docs/screenshots/09-history.png)
 - [配置和回填](docs/screenshots/10-config.png)
-- AI 交易[决策](docs/screenshots/trade-decisions.png)、[持仓](docs/screenshots/trade-positions.png)、[历史](docs/screenshots/trade-history.png)、[反思](docs/screenshots/trade-reflection.png)
 
 ## 信息评估逻辑
 
@@ -108,78 +89,57 @@ TradingView 新闻
 - 每日、每周、每月图表明确标为全历史基线，不会被上方小时筛选静默改成局部数据。
 - 无法归类的记录明确显示为“未分类”，不会把数据缺口误报成真实市场。
 
-## 资产溢价监控
+## 模块状态
 
-`/premium` 维护一个按类别组织的资产注册表，目标规模最多 550 个唯一资产。数据源缺少可用历史价格时，实时有效数量可能低于目标规模。
+v1.3 移除了四个模块：
 
-当前类别包括：
+- **AI 自主模拟交易**（Advisor/Executor/Closer/Summarizer/Reflector、`/trade` 页面
+  以及全部 `/api/trade/*` 接口）。四张表（`trade_decisions`、`trade_positions`、
+  `trade_history`、`strategy_adjustments`）连同历史数据保留。
+- **关系图与事件标注**（`/graph`、`/graph3d`、`/api/event_graph`、`/api/geo_news`、
+  `/api/hourly_events`、`/api/timeline_narrative`、`/api/premium/events/*`，
+  以及 `event_pipeline` / `news_event_tagger` 两个写入链）。相关表
+  （`geo_events`、`event_summaries`、`event_relations`、`news_event_tags`、
+  `region_narratives`、`hour_causal_narratives`）连同数据保留；
+  `global_narrative` 仍会读取其中后两张。
 
-`股票指数` · `宽基股票 ETF` · `行业股票 ETF` · `国家/区域 ETF` · `主权债券与利率` · `公司债与信用` · `REIT / 房地产` · `农产品商品` · `综合商品` · `贵金属` · `能源` · `工业金属` · `外汇` · `加密现货` · `加密 ETF / ETP` · `波动率与另类`
+前两次移除都没有新增 `DROP TABLE` 或 `DELETE`。
 
-页面提供：
+- **资产溢价**（`/premium` 页面、全部 `/api/premium/*` 接口、资产注册表、
+  03:30 快照任务）。与前两个模块不同，它的 `asset_premium` 表**已执行
+  `DROP TABLE`**（8,331 行历史快照销毁）；删除前已生成整库备份和 SQL dump，
+  位于 `backups/premium_removed_*`。
+- **旧 AI 洞察**（`/timeline`、`/history`、两套旧洞察引擎、全部 `/api/insights/*` 与
+  `/api/global_narrative*` 接口，以及整条 Codex 日频链路，含 `schemas/` 与
+  `ai_job_runs`）。六张表**已 DROP**；完整备份在 `backups/insights_removed_*`。
+  v1.4 已由下方情报板块取代。
 
-- 只针对当前监控注册表的国家/地区暴露筛选，包括中国资产筛选。
-- `全部资产` 与 `核心资产` 两种视图。
-- 清晰中文名称与原始 ticker 同时展示，便于理解和核验。
-- 当前价格与 200D、300D、365D、400D、500D 五个历史基线。
-- 类别卡片、数据质量和明细表随筛选条件联动。
+## 情报板块（v1.4）
 
-页面中的溢价是相对历史基线的偏离，不是对内在价值的判断：
+两个互补栏目取代了被移除的旧洞察模块：
 
-```text
-溢价率 =（当前价格 - 历史基线）/ 历史基线 × 100%
-```
-
-价格获取会根据标的使用 yfinance、Binance、Stooq、CoinGecko、Frankfurter、Google Finance、FRED 等回退源。取不到价格时保持缺失，不会编造数据。
-
-## 两套相互隔离的 AI 系统
-
-周期洞察和全局叙事在 prompt、历史、输出字段和 API 层面完全分开，避免上下文互相污染。
-
-| 系统 | 数据窗口 | 调度 | 主要输出 |
-|---|---|---|---|
-| AI 周期洞察 | 1d / 3d / 7d / 30d | 每天约 04:00 | 摘要、主题、板块观点，以及 new/continued/resolved 状态。 |
-| AI 全局叙事 | 滚动 24h、跨区域 | 每 6h | 跨市场观点和事件关系。 |
-
-两套系统都遵守以下数据规则，但不共享历史上下文：
-
-- 每条送入 AI 的新闻都带绝对时间和相对年龄。
-- 数字引用锚定到对应新闻时间；同一标的出现冲突时优先最新观察。
-- 按各自规则注入历史上下文。
-- 生成失败会显式返回失败，不会静默伪造洞察。
-
-## AI 自主模拟交易
-
-交易流程是观察用的 paper trading，不连接券商，也不会下真实订单。
-
-```text
-04:00 周期洞察 → 04:01 Advisor → Executor
-                                      │
-                         每 6h        ▼
-                                  Closer → Summarizer
-                                      ▲
-                         每日 23:00   │
-                                  Reflector
-```
-
-| 角色 | 职责 |
+| 栏目 | 回答的问题 |
 |---|---|
-| Advisor | 根据当前洞察上下文生成逐标的建议。 |
-| Executor | 执行风险检查，并用日线价格模拟成交。 |
-| Closer | 每 6h 检查持仓，执行硬性平仓条件。 |
-| Summarizer | 记录 what worked、what did not 和可复用标签。 |
-| Reflector | 回看近期交易历史，为下一轮生成策略调整。 |
+| `/intel` | 这件事意味着什么、接下来会怎样？ |
+| `/calendar` | 什么时候会发生、哪天揭晓分歧？ |
 
-默认硬风险限额：
+**三层架构。** 确定性代码层先把新闻聚成事件、可解释地打分、筛出约 40 条证据——
+实测近 48h 有约 900 条新闻、正文合计约 35 万 token，远超单次调用容量。之后才由
+`deepseek-v4.1-flash-1017` 推理，产出的 JSON 经校验后单事务入库。
 
-| 限额 | 默认值 |
-|---|---:|
-| 单笔持仓名义金额 | `$100` |
-| 单 ticker 未平仓名义金额 | `$500` |
-| 每日已实现亏损熔断 | `-$300` |
-| 持仓数量上限 | 不限（`MAX_POSITIONS=0`） |
+**每个论断都可核对。** 每条因果环节引用真实新闻 id；每个情景同时给出触发条件与
+反证信号，并带验证日期。无法对应到原始任务包、或给出不可观测条件的结果一律拒收。
 
-需要停止 AI 工作流时，可从交易页面或 API 使用紧急暂停。用户是观察者和紧急操作员，系统不会把开仓/平仓确认交给用户逐笔批准。
+**日历双源合并**：维护的宏观日历（FOMC、CPI、非农、各国央行）+ 从新闻抽取的事件
+（期权到期、系统升级、听证会）。推导日期标「约」，久未复核的日程标「待核实」。
+
+```bash
+export HTTP_PROXY=http://127.0.0.1:7897 HTTPS_PROXY=http://127.0.0.1:7897
+venv/bin/python3 scripts/run_intel_cycle.py run     # prepare → reason → commit
+venv/bin/python3 scripts/run_intel_cycle.py sweep   # 标记过期情景
+```
+
+推理 key 在调用时从 `~/.dsh/.credentials.yaml` 读取，**不存入本仓库**。
 
 ## 快速开始
 
@@ -201,7 +161,7 @@ python -m pip install -r requirements.txt
 cp .env.example .env
 ```
 
-至少检查 `TV_FETCH_LANGS`。需要 AI 生成时设置 `MINIMAX_API_KEY`；只有网络需要代理时才设置 `HTTP_PROXY`。登录态是可选的：
+至少检查 `TV_FETCH_LANGS`。国内网络必须设置 `HTTP_PROXY`（否则 TradingView 不可达）。`MINIMAX_*` 现在只作为 `/system` 展示的 provider 配置保留，当前不产生任何 AI 输出。登录态是可选的：
 
 - `data/cookies.txt` 不存在或为空时使用匿名模式。
 - 需要登录态时，将浏览器 Cookie 粘贴到 `data/cookies.txt`。
@@ -228,8 +188,6 @@ bash tvnews.sh stop
 |---|---|---|
 | `TV_FETCH_LANGS` | 并发抓取的语言 | `en,zh-Hans` |
 | `HTTP_PROXY` | 可选 HTTP/HTTPS 代理 | 空 |
-| `MINIMAX_API_KEY` | 启用 MiniMax 洞察和交易推理 | 空 |
-| `MINIMAX_MODEL` | AI 模型名称 | `MiniMax-M3` |
 | `FETCH_STORY_BODY` | 后台抓取新闻正文 | `false` |
 | `ENABLE_PRICE_TRACKER` | 启用可选 TradingView WebSocket 行情 | `false` |
 | `MAX_POSITION_USD` | 最大模拟单笔持仓 | `100` |
@@ -252,8 +210,6 @@ python run.py --once
 python scripts/backfill_raw_fields.py --dry-run
 python scripts/backfill_story_body.py --limit 500 --delay 1
 
-# 检查缺失的资产溢价快照
-python -m scripts.backfill_missing_premium --dry-run
 ```
 
 常用只读接口：
@@ -265,10 +221,6 @@ python -m scripts.backfill_missing_premium --dry-run
 | `/api/analytics?hours=24` | 当前信息质量窗口和时间序列。 |
 | `/api/analytics/period?type=day` | 全历史周期基线。 |
 | `/api/runtime` | 匿名/Cookie 运行状态。 |
-| `/api/insights/*` | 周期洞察读取和生成。 |
-| `/api/global_narrative*` | 全局叙事读取和生成。 |
-| `/api/premium/*` | 资产注册表、快照、类别和国家视图。 |
-| `/api/trade/*` | 模拟交易状态、决策、持仓、历史、反思、暂停和恢复。 |
 
 ## 数据与隐私
 
@@ -293,7 +245,7 @@ tv-news-analyzer/
 ├── config/settings.py             # 环境变量配置
 ├── core/                          # 抓取、价格、资产注册表、风险控制
 ├── db/                            # SQLite schema、models、repository
-├── pipeline/                      # 采集、洞察、调度、模拟交易
+├── pipeline/                      # 采集、编排、调度（仅新闻轮询）
 ├── display/console.py             # 终端展示
 ├── web/                           # Flask 服务、页面、共享 UI、分析页
 ├── scripts/                       # 初始化、回填、快照、同步、启动辅助
@@ -310,7 +262,7 @@ node --check web/analytics.js
 git diff --check
 ```
 
-本项目用于本地研究和监控。新闻覆盖、数据供应商可用性、历史基线和 AI 输出质量都可能不完整。资产溢价百分比和模拟交易结果都不是投资建议。
+本项目用于本地研究和监控。新闻覆盖与数据供应商可用性都可能不完整。任何内容都不构成投资建议。
 
 ## 许可证
 

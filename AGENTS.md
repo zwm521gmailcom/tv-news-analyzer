@@ -1,10 +1,13 @@
 # AGENTS.md
 
-> TradingView 双语新闻抓取 + AI 双体系洞察平台（v1.1.1）。本文件供 AI Agent（OpenCode/Codex/Cursor/Aider/Devin/Gemini CLI 等）读懂项目架构 + 设计原则 + 关键约束。
+> TradingView 双语新闻抓取 + 信息评估 + 情报推演平台（v1.4）。本文件供 AI Agent（OpenCode/Codex/Cursor/Aider/Devin/Gemini CLI 等）读懂项目架构 + 设计原则 + 关键约束。
 
 ## 1. 项目一句话
 
-实时抓取 TradingView 双语新闻，落 SQLite 库，提供 9 页 Web 看板（暗色 Kraken 风格）+ 终端 rich 输出 + **AI 双体系洞察**（周期洞察 + 全局叙事）。
+实时抓取 TradingView 双语新闻，落 SQLite 库，提供 7 页 Web 看板（暗色 Kraken 风格）+ 终端 rich 输出。
+
+v1.3 依次移除了交易、关系图、资产溢价、旧 AI 洞察四个模块。
+**v1.4 重建了情报板块**：`/intel` 叙事推演 + `/calendar` 重要事项时间表（见 §3.1）。
 
 ## 2. Setup commands
 
@@ -15,7 +18,7 @@ bash scripts/init.sh
 # 安装依赖
 pip install -r requirements.txt
 
-# 配置 .env（至少设置 TV_FETCH_LANGS + HTTP_PROXY + MINIMAX_API_KEY）
+# 配置 .env（至少设置 TV_FETCH_LANGS；国内网络需 HTTP_PROXY）
 cp .env.example .env
 # 编辑 .env
 
@@ -30,50 +33,98 @@ Web 默认端口 **5888**。启动后访问 `http://localhost:5888/`。
 
 ## 3. 关键架构原则（**必读**）
 
-### 3.1 AI 双体系完全隔离
+### 3.1 情报板块（v1.4 新建）
 
-项目维护**两套完全独立的 AI 体系**（v1.0 → v1.1 设计核心）：
+两个互补栏目：**`/intel` 叙事推演**（这件事意味着什么）+ **`/calendar` 重要事项时间表**
+（什么时候会发生、哪天揭晓）。推演给出分歧，日历给出揭晓时刻，两者双向关联。
 
-| 体系 | 数据范围 | 刷新频率 | Prompt 入口 | 历史表 | API 入口 |
-|---|---|---|---|---|---|
-| **AI 周期洞察** | 1d / 3d / 7d / 30d | 每天 04:00 一次 | `pipeline/period_insights.py` | `period_insights_history` | `/api/insights/*` |
-| **AI 全局叙事** | 过去 24h 跨区域 | 每 6h 一次 | `pipeline/global_narrative.py` | `global_narratives`（本身即历史） | `/api/global_narrative*` |
+#### 三层架构
 
-**隔离原则（不要破坏）**：
-- ❌ 不要让两个体系**共享 prompt 模板**或**共享历史 context**
-- ❌ 不要把 `global_narratives` 表当作 `period_insights` 的二级缓存
-- ✅ 两个体系的**输出字段、状态机、API 路径**都独立
+```text
+L1 确定性层（纯代码，零成本，可解释）
+   pipeline/intel_events.py：去重 → 聚类 → 打分 → 选证据 → 断档检测
+        ↓ task.json（不可变 + input_hash）
+L2 推理层（flash-1017 via 千问 Token Plan）
+   core/qianwen_client.py + pipeline/intel_cycle.py
+        ↓ 校验后单事务入库
+L3 展示层  web/intel.html · web/calendar.html
+```
 
-### 3.2 时间戳硬规则（v3 引入）
+**分层理由**：把「哪些新闻重要」留在代码里（可审计），模型只回答「这意味着什么」。
+实测近 48h 有 ~900 条新闻、正文 ~35 万 token，**必须先筛到 ~40 条**才喂得进模型。
 
-**每条新闻进 AI 之前必须带时间戳**：
+#### 关键文件
+
+| 文件 | 职责 |
+|---|---|
+| `config/intel_weights.py` | 打分权重与配额（调参不改逻辑） |
+| `pipeline/intel_events.py` | L1：聚类 / 打分 / 选证据 / 断档 |
+| `core/qianwen_client.py` | 推理客户端（key 从 `~/.dsh/.credentials.yaml` 读） |
+| `pipeline/intel_packet.py` | 任务包 + SHA-256 |
+| `pipeline/intel_importer.py` | **唯一写入边界**：校验 + 单事务入库 |
+| `pipeline/intel_cycle.py` | prepare / reason / commit / status / sweep |
+| `config/macro_calendar.py` | 内置宏观日历（带 `as_of`，超期标 needs_review） |
+| `pipeline/intel_schedule.py` | 新闻抽取日程 + 双源合并 + 日历↔叙事关联 |
+| `schemas/intel_*.schema.json` | task / narrative 契约 |
+
+#### 数据表（5 张，全部 additive）
+
+`intel_events`（L1，可重算）· `intel_threads` · `intel_links` · `intel_scenarios`
+（L2，append-only，历史靠 run_id 区分）· `intel_schedule`（双源日程）
+
+#### 运行
+
+```bash
+# 需要代理
+export HTTP_PROXY=http://127.0.0.1:7897 HTTPS_PROXY=http://127.0.0.1:7897
+venv/bin/python3 scripts/run_intel_cycle.py run          # prepare→reason→commit
+venv/bin/python3 scripts/run_intel_cycle.py prepare      # 只出任务包
+venv/bin/python3 scripts/run_intel_cycle.py sweep        # 标记过期情景
+```
+
+产物落 `data/intel_jobs/<run_id>/`：`task.json` / `raw.json` / `result.json` / `receipt.json`。
+**raw.json 即使失败也保留**，便于离线复现同一输入。
+
+#### 推理通道实测约束（勿改）
+
+| 项 | 事实 |
+|---|---|
+| 端点 | `https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions` |
+| 模型 | `deepseek-v4.1-flash-1017` |
+| `reasoning_effort: "off"` | ❌ 400；关思考用 `enable_thinking: false` |
+| `developer` 角色 | ❌ 400；只用 system/user/assistant |
+| `max_tokens` | **与思考共享**：high 档思考约 7.9k token，默认给 24000 |
+| MiniMax | key 已失效（401），保留配置但不再使用 |
+
+#### 校验硬规则（`intel_importer`）
+
+hash/run_id 必须匹配 · 引用的 news_id 必须真实存在 · 概率和为 1.0(±0.01) ·
+`trigger_conditions` 与 `falsifiers` 非空且**可观测**（拒绝「情绪转好」这类）·
+证据陈旧时禁止现在时断言 · 任何违规整条拒收，绝不写半成品。
+
+### 3.2 时间戳硬规则（已在 v1.4 实现）
+
+`pipeline/intel_packet.format_news()` 强制执行：
+
+每条新闻进 AI 之前必须带绝对时间 + 相对时间：
 
 ```
 - [08-20 12:14 · 2小时前] [Reuters/crypto] Spot gold retreats from 2-month peak
-  摘要: ...
 ```
 
-格式：`- [{abs_ts} · {rel}] [{provider}/{market}] {title}` + 摘要
-
-**Prompt 硬规则**（已在两个体系都注入）：
 1. 引用具体数字时锚定到**该数字出现的新闻时间**
-2. 同一标的数字差异大时（黄金 2400 vs 4500），以**最新一条为准**
+2. 同一标的数字差异大时，以**最新一条为准**
 3. 预测数字必须基于最新 + 当前趋势，不引用旧价位
 
-**绝对不要**让 AI 直接用 raw 数字 — 必须经过时间戳包装。
+**绝对不要**让 AI 直接用 raw 数字。
 
-### 3.3 历史 context 注入（v3 引入）
+### 3.3 历史 context 注入（已在 v1.4 实现）
 
-两个体系生成时**都拉历史 context**（但方式不同）：
+`intel_packet.build_task_packet()` 按新闻时间排序 thread_history：
 
-| 体系 | history 拉取规则 | 注入方式 |
-|---|---|---|
-| 周期洞察 | **纯同周期**：daily=3 prior, 3day/weekly/monthly=2 prior | prompt 完整 prior 列表 |
-| 全局叙事 | 前 3 个 global_narrative（无 period 区分） | prompt 摘要列表 + key symbols |
-
-**纯同周期 vs 多尺度**：周期洞察**不混合**子周期（不要 3day 里塞 3 个 daily，会淹没 AI 上下文）。
-
-**排序硬规则**：历史洞察列表按 `period_end DESC`（**新闻日期**）排序，不是按 `generated_at DESC`（AI 写的时间）。洞察是"过去 N 天新闻"的总结，**应该按新闻时间线排序**。
+- 取最近 6 条既有叙事线作为 context（`THREAD_HISTORY_LIMIT`），让新 run 能延续或修正旧判断
+- **排序按新闻时间**（`last_news_at` / `updated_at` DESC），不是模型写作时间
+- 旧版「纯同周期、不混合子周期」的经验依然适用：不要把不同粒度的上下文混在一起
 
 ### 3.4 绝不删数据（项目最硬约束）
 
@@ -95,48 +146,81 @@ grep -rn "DROP TABLE" .
 
 `.gitignore` 排除：`data/` `backups/` `logs/` `.env` `data/cookies.*` `playwright-cli/` 等。
 
-### 3.6 AI 自主交易原则（v1.2 引入）
+### 3.6 AI 自主交易模块已移除（v1.3）
 
-**v1.2 新增** AI 自主交易代理（**完全自主，无用户确认**）：
+**v1.3 起 AI 自主交易（paper trading）整个模块已删除。** 不要再把它加回来，
+也不要假设下列东西仍然存在：
 
-| 角色 | 触发时机 | 模块 | 写入表 |
-|---|---|---|---|
-| **Advisor** | 每天 04:01 | `pipeline/trade_advisor.py` | `trade_decisions` (status=pending) |
-| **Executor** | 紧接 Advisor | `pipeline/trade_executor.py` | `trade_positions` + UPDATE decision (status=executed) |
-| **Closer** | 每 6h（跟 global_narrative 同步） | `pipeline/trade_closer.py` | `trade_history` + UPDATE position (status=closed) |
-| **Summarizer** | Closer 触发后 | `pipeline/trade_summarizer.py` | `trade_history.summary` (回填) |
-| **Reflector** | 每天 23:00 | `pipeline/trade_reflector.py` | `strategy_adjustments` |
+| 已删除 | 说明 |
+|---|---|
+| `pipeline/trade_{advisor,executor,closer,summarizer,reflector,orchestrator,reconciler,replay}.py` | 5 角色闭环全部移除 |
+| `core/risk_guard.py` | 硬限额 / `ai_paused` 守卫随模块删除 |
+| `web/trade.html` `web/trade.js` `GET /trade` | 页面与路由已移除（返回 404） |
+| 全部 `/api/trade/*` | status / decisions / positions / close / history / reflections / by_ticker / by_horizon / pause / resume / run_daily / run_review / run_reflect |
+| `scripts/{trade_cli,simulate_trades,replay_trades,backup_trade}.py` | 相关 CLI 脚本 |
+| `config/settings.py` 的 `MAX_POSITION_USD` 等 8 个常量 | 限额与 horizon 止盈止损参数 |
 
-**3 个硬风险限额**（`config/settings.py`）：
+**数据保留（硬约束）**：`trade_decisions` / `trade_positions` / `trade_history` /
+`strategy_adjustments` 四张表**保留历史数据**，本次移除没有执行任何
+`DROP TABLE` / `DELETE`。`db/database.py` 中只留了一段注释说明，不再新增迁移。
+如需彻底清除，请先另存备份再单独评估。
 
-| 限额 | 默认 | 行为 |
-|---|---|---|
-| `MAX_POSITION_USD` | $100 | 单笔最大 USD |
-| `MAX_TICKER_USD` | $500 | 单 ticker 累计 USD |
-| `MAX_DAILY_LOSS` | -$300 | 今日 P&L ≤ 此值 → 当日熔断 |
+**注**：Codex 日频链路此后也已随洞察模块一并移除（见 §3.1）。
 
-> v1.2.1：移除 `MAX_POSITIONS` 限额（用户要求"上限不限"）。`MAX_POSITIONS=0` 仍保留为 sentinel 用于前端展示"∞ / 无限制"。
+### 3.7 关系图 / 事件标注模块已移除（v1.3）
 
-**紧急暂停**：`/api/trade/pause` 设 `system_state.ai_paused='1'`，所有 5 角色立即拒绝运行。
+| 已删除 | 说明 |
+|---|---|
+| `web/graph.html` `web/graph3d.html` `GET /graph` `GET /graph3d` | 页面与路由（返回 404） |
+| `/api/event_graph` `/api/geo_news` `/api/hourly_events` `/api/timeline_narrative` | 关系图与事件相关接口 |
+| `pipeline/event_pipeline.py` `pipeline/news_event_tagger.py` `core/geo_extractor.py` | 事件写入链（`event_pipeline` 早已无调用方） |
+| `scripts/backfill_geo_events.py` `scripts/run_news_tagger.py` | 事件回填 / 打标 CLI |
+| `db/repository.py` 中 14 个事件读写方法 | 仅保留 `get_region_narratives` / `get_hour_causal_narratives` |
 
-**yfinance ticker 映射**（`core/ticker_mapping.py`，14 个静态映射）：
-- TV 风格 (SPX/DXY/BRN1!) → yfinance 风格 (^GSPC/DX-Y.NYB/BZ=F)
-- Executor 有 TV→yfinance fallback：AI 偶尔返回 TV 风格 ticker 时，yfinance 失败会自动用映射 ticker 重试
+**数据保留**：`geo_events` / `event_summaries` / `event_relations` /
+`news_event_tags` / `region_narratives` / `hour_causal_narratives` 六张表连同
+历史数据保留，未执行 `DROP TABLE` / `DELETE`。
 
-**AI 自我学习闭环**：
-1. Reflector 每日 23:00 跑过去 30 天 `trade_history.summary` → 算胜率/最佳 tag/最差 tag → 写 `strategy_adjustments`
-2. 次日 Advisor 04:01 拉最新 `strategy_adjustments` → 注入 prompt → "避免重复 what_didnt 模式"
+**注**：这两张表此后已随洞察模块一并 DROP（见 §3.1），`repository` 里对应的
+getter 也已删除。
 
-**新表**（4 张）：`trade_decisions` / `trade_positions` / `trade_history` / `strategy_adjustments` — 全部在 `db/database.py` `init_db()` 幂等创建。
+### 3.8 资产溢价模块已移除（v1.3）
 
-**绝不能做**：
-- ❌ **不要让用户确认开仓/平仓**（v1.2 明确要求 AI 自主完成全部交易闭环；用户只观察 + 紧急暂停）
-- ❌ 不要给"模拟账户"做切换开关（v1.2 明确为 paper trading，直接用 yfinance 日收盘价模拟）
-- ❌ 不要绕过 risk_guard 加无限额测试代码（生产路径要永远经过硬限额）
-- ❌ 不要在 close 决策里调 AI（Closer 用 `check_recommendation()` 即可，强平/到期/锁利/止损是硬条件）
-- ❌ 不要把 `trade_positions` 当作"已实现盈亏"源（`trade_history` 才是）
+**整个 `/premium` 模块已删除，包括 `asset_premium` 表本身。**
 
-**详细数据流 / 字段定义** 见 `db/database.py` 各表 DDL。
+| 已删除 | 说明 |
+|---|---|
+| `core/premium_calculator.py` `core/premium_backfill.py` | 溢价计算与回填 |
+| `core/universe.py` `core/asset_countries.py` `core/ticker_names_zh.py` | 资产注册表 / 国家映射 / 中文名映射（已无其他使用方） |
+| `web/premium.html` `web/premium.js` `GET /premium` | 页面与路由（404） |
+| 8 个 `/api/premium/*` | countries / summary / by_category_heatmap / by_category / ticker / snapshot_at / available_snapshots |
+| `scripts/build_premium_snapshot.py` `scripts/backfill_missing_premium.py` | 快照构建与缺失回填 |
+| scheduler 的 03:30 溢价快照任务 | `premium_snapshot_due()` + 重试窗口 |
+| **`asset_premium` 表** | **已执行 `DROP TABLE`**，8,331 行 / 17 天快照销毁 |
+
+⚠️ **红线变更**：本次是全项目**唯一一次**执行 `DROP TABLE`。§3.4 的「绝不删数据」
+仍然有效，但 `asset_premium` 已不存在——不要再按「溢价数据在库里」去查。
+删除前的整库备份与 `asset_premium.sql`（含全部 INSERT）在
+`backups/premium_removed_<stamp>/`。
+
+**注**：洞察模块此后也已移除（见 §3.1）。当前站点只有新闻采集与信息评估。
+
+### 3.9 抓取端贸易式约束（v1.3 实测）
+
+| 项 | 事实 |
+|---|---|
+| 接口返回字段 | 仅 9 个：`id / paywall / permission / provider / published / relatedSymbols / storyPath / title / urgency` |
+| `corp_activity` filter | ❌ **已失效**：填任何值返回 0 条且不报错 |
+| `economic_category` filter | ❌ **已失效**：同上 |
+| `market` filter | ✅ 有效，仅 9 种：`crypto stock forex futures bond etf index economic corp_bond` |
+| `stock` | 有意关闭（用户决定），不是遗漏 |
+| `country` 推断 | `logoid` 的 `country/` 前缀只覆盖 ~1%；**主要靠 `EXCHANGE_COUNTRY` 交易所前缀**（~76%） |
+| `short_desc` | 接口不再返回，代码读的 `short_description` 恒为空（0% 填充） |
+| 宏观指标 | 体现在 `relatedSymbols` 的 `ECONOMICS:XXX`（如 `ECONOMICS:USGDP`） |
+
+⚠️ 新增/修改 filter 前先用对照实验确认接口仍支持该维度（无效维度静默返回 0 条，
+不会报错）。`EXCHANGE_COUNTRY` 在 `core/raw_json_fields.py`，只收录主权交易所
+——指数(``TVC:``)/外汇(``FX:``)/加密(``BINANCE:``) 刻意不收录，避免误标国家。
 
 ## 4. Project layout
 
@@ -151,11 +235,14 @@ tv-news-analyzer/
 ├── requirements.txt            # Python 依赖
 │
 ├── config/settings.py          # 全部常量（从 .env 加载）
-├── core/                       # 基础组件：fetcher / cookie_manager / rate_limiter / ws_fetcher / minimax_client
+├── config/intel_weights.py     # 情报打分权重与配额
+├── config/macro_calendar.py    # 内置宏观日历（带 as_of）
+├── core/                       # 基础组件：fetcher / cookie_manager / rate_limiter / price_client / raw_json_fields
 ├── db/                         # 数据库：models / database（init_db 幂等迁移） / repository
-├── pipeline/                   # 核心 pipeline：orchestrator / scheduler / global_narrative / period_insights
+├── pipeline/                   # orchestrator / scheduler（新闻轮询）+ intel_*（情报）
 ├── display/console.py          # rich 终端输出
-├── web/                        # Flask API + 9 个页面（index/analytics/timeline/graph/graph3d/system/backup/config_backfill/history）
+├── web/                        # Flask API + 7 个页面（index/analytics/intel/calendar/system/backup/config_backfill）
+├── schemas/                    # 情报 task / narrative JSON Schema
 ├── scripts/                    # 启动脚本 + 回填脚本
 ├── tests/                      # 单元测试
 ├── docs/                       # 长文档 + screenshots
@@ -168,48 +255,62 @@ tv-news-analyzer/
 |---|---|---|
 | 添加新 web 页面 | `web/{name}.html` + `web/{name}.js` + `web/server.py` 加 `@app.route("/{name}")` | nav 链接通过 `web/shared-ui.js` 的 `NAV_ITEMS` 数组统一管理 |
 | 加新 API | `web/server.py` | 不要忘了 PRG 返回格式 `jsonify({ok: True, ...})` |
-| 加新 period | `pipeline/period_insights.py` 的 `PERIODS` + `PERIOD_CONFIG` + `HISTORY_CONTEXT_RULES` | **3 个 dict 必须同步** |
-| 改 AI prompt | `pipeline/period_insights.py:_build_period_prompt()` 或 `pipeline/global_narrative.py:_build_global_view_prompt()` | 必须包含【时效校验硬规则】+【中文引用用「」】 |
-| 改 web 布局 | 9 个 HTML 文件共享的 `body { min-height: 100vh }` + `topbar { position: sticky; top: 0 }` 模式 | 见 `web/system.html` 作参考 |
+| 改 web 布局 | 各 HTML 文件共享的 `body { min-height: 100vh }` + `topbar { position: sticky; top: 0 }` 模式 | 见 `web/system.html` 作参考 |
 | 加新 i18n 键 | `web/i18n.js` 同时改 zh + en | `nav.*` 用于顶部 nav，`field.*` 用于配置字段 |
-| 改 scheduler | `pipeline/scheduler.py` | 当前：03:00 备份 + 04:00 4 period insights + 6h global narrative |
+| 改 scheduler | `pipeline/scheduler.py` | 仅新闻轮询；备份调度在 web/server.py；情报由 CLI 触发 |
+| 调情报打分 | `config/intel_weights.py` | 权重与配额；每个事件的分项得分都存库 |
+| 加宏观日程 | `config/macro_calendar.py` | 必须带真实日期 + `as_of`，不要编造 |
 | 加新 history 表 | `db/database.py` 加 DDL（`CREATE TABLE IF NOT EXISTS`） | `init_db()` 自动迁移 |
 
 ## 6. 常见任务速查
 
-### 6.1 触发一次 4-period 强制重生成
+### 6.1 情报板块
 
 ```bash
-# 单个 period
-curl -X POST 'http://localhost:5888/api/insights/generate?period=daily'
-
-# 全局叙事
-curl -X POST 'http://localhost:5888/api/generate_global?hours=24'
+# 叙事线（含因果链、证据、情景）
+curl -s http://localhost:5888/api/intel/threads | python3 -m json.tool
+# 重要事项时间表（内置日历 + 新闻抽取，双源合并）
+curl -s 'http://localhost:5888/api/calendar?days=14' | python3 -m json.tool
+# 只看验证点（哪天揭晓哪条推演）
+curl -s 'http://localhost:5888/api/calendar?days=30&verification_only=1' | python3 -m json.tool
+# 复盘台账
+curl -s http://localhost:5888/api/intel/review | python3 -m json.tool
+# L1 事件与可解释打分（只读，不调模型）
+curl -s 'http://localhost:5888/api/intel/events?hours=48&limit=10' | python3 -m json.tool
 ```
 
-### 6.2 查看 AI 配置 + 多周期状态
+### 6.1b 查看 AI provider 配置
 
 ```bash
 curl -s http://localhost:5888/api/system/ai_status | python3 -m json.tool
 ```
 
-### 6.3 看 history 时间线（含推理日期 + 新闻范围）
+只返回 provider / model / base_url / api_key 掩码，不含任何洞察数据。
+
+### 6.2 查询新闻与信息评估
 
 ```bash
-curl -s 'http://localhost:5888/api/insights/history?period=daily&limit=10' | python3 -m json.tool
+curl -s 'http://localhost:5888/api/news?hours=24&limit=30' | python3 -m json.tool
+curl -s 'http://localhost:5888/api/analytics?hours=24' | python3 -m json.tool
+curl -s 'http://localhost:5888/api/analytics/period?type=day' | python3 -m json.tool
 ```
 
-### 6.4 数据库直接查询（不通过 API）
+### 6.3 数据库直接查询（不通过 API）
 
 ```bash
 sqlite3 data/tv_news.db "
-  SELECT id, period, datetime(period_start,'unixepoch','+8 hours') AS ps_bjt,
-         datetime(period_end,'unixepoch','+8 hours') AS pe_bjt,
-         datetime(generated_at,'unixepoch','+8 hours') AS ga_bjt,
-         news_count
-  FROM period_insights_history
-  ORDER BY period_end DESC LIMIT 10;
+  SELECT market, COUNT(*) n, SUM(country IS NOT NULL) with_country
+  FROM raw_news
+  WHERE published > strftime('%s','now') - 86400
+  GROUP BY market ORDER BY n DESC;
 "
+```
+
+### 6.4 回填可推导字段（market / sector / country / corp_activity）
+
+```bash
+venv/bin/python3 scripts/backfill_raw_fields.py --dry-run
+venv/bin/python3 scripts/backfill_raw_fields.py
 ```
 
 ## 7. 绝对不要做（红线）
@@ -219,10 +320,11 @@ sqlite3 data/tv_news.db "
 | ❌ 添加任何 `DELETE FROM raw_news` / `DELETE FROM backups` 路径 | 项目原则"永不删数据" |
 | ❌ 把真实 API key 写进代码 / 测试 / 文档 | 隐私泄露（`/api/system/ai_status` 只回 mask） |
 | ❌ 在 prompt 里用英文双引号包裹中文引用 | 破坏 JSON 解析（应该用「」或『』） |
-| ❌ 让两个 AI 体系共享 prompt 模板 | 破坏隔离原则 |
-| ❌ 把 `generated_at` 当作"洞察覆盖的新闻时间" | 应该是 `period_end`（新闻截止时间） |
 | ❌ 在 web 端明文返回完整 API key | 必须 mask（`sk-c…uqkM` 125 字符） |
 | ❌ 修改 init_db() 删除列或表 | init_db 是幂等迁移，不能破坏历史数据 |
+| ❌ 把 DASHSCOPE key 复制进 `.env` / settings | 只在调用时从 `~/.dsh/.credentials.yaml` 读 |
+| ❌ 在宏观日历里编造日期 | 没核实就不写；规则外推有 `RULE_HORIZON_DAYS` 上限 |
+| ❌ 让情景只给结论不给反证 | `falsifiers` 为空或不可观测一律拒收 |
 | ❌ 在 commit 里包含 `.env` / `data/*.db` / `data/cookies.*` | `.gitignore` 已排除，要 verify |
 
 ## 8. 双语 README 约定
@@ -239,12 +341,12 @@ sqlite3 data/tv_news.db "
 
 ## 9. 命名约定
 
-- 文件：`snake_case.py`（如 `period_insights.py`）
-- 类：`PascalCase`（如 `PeriodInsights`）
+- 文件：`snake_case.py`（如 `raw_json_fields.py`）
+- 类：`PascalCase`（如 `TradingViewFetcher`）
 - 函数/变量：`snake_case`
 - 常量：`UPPER_SNAKE_CASE`
 - HTML 元素 ID：`kebab-case`（如 `filter-bar`）
-- CSS 类：`kebab-case`（如 `.timeline-card`）
+- CSS 类：`kebab-case`（如 `.ai-card`）
 - 命名空间分隔：用 `.`（如 `nav.home`、`field.provider`）
 
 ## 10. 调试技巧
@@ -259,8 +361,8 @@ lsof -i:5888
 # DB 锁检查
 sqlite3 data/tv_news.db ".timeout 5000" "BEGIN IMMEDIATE; ROLLBACK;"
 
-# 重置某表（注意：会丢数据！）
-sqlite3 data/tv_news.db "DELETE FROM period_insights_history WHERE period='daily';"
+# 业务表：raw_news + intel_*（其余为已下线模块的历史留存）
+sqlite3 data/tv_news.db ".tables"
 ```
 
 ## 11. CI / 发布
