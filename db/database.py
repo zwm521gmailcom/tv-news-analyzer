@@ -58,6 +58,34 @@ CREATE INDEX IF NOT EXISTS idx_intel_events_selected ON intel_events(is_selected
 
 
 
+-- ── 情报板块：重要事项时间表（v1.4 C1）────────────────────────
+-- 双源：builtin（维护的宏观日历）+ news_extracted（模型从新闻抽取）。
+-- 内置条目带 as_of；超期未核对置 needs_review，UI 显示「待核实」而非假装准确。
+CREATE TABLE IF NOT EXISTS intel_schedule (
+    schedule_id           TEXT PRIMARY KEY,
+    title                 TEXT NOT NULL,
+    scheduled_at          INTEGER NOT NULL,        -- unix ts（Asia/Shanghai 基准）
+    time_precision        TEXT NOT NULL DEFAULT 'day',  -- hour|day|approx|rule
+    category              TEXT NOT NULL DEFAULT 'macro',
+    importance            TEXT NOT NULL DEFAULT 'medium',
+    region                TEXT,
+    origin                TEXT NOT NULL DEFAULT 'builtin',
+    source_news_id        TEXT,                    -- news_extracted 时必填且真实
+    affected_symbols      TEXT NOT NULL DEFAULT '[]',
+    related_thread_ids    TEXT NOT NULL DEFAULT '[]',
+    is_verification_point INTEGER NOT NULL DEFAULT 0,
+    note                  TEXT,
+    as_of                 INTEGER,
+    needs_review          INTEGER NOT NULL DEFAULT 0,
+    run_id                TEXT,
+    created_at            INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(title, scheduled_at, origin)
+);
+CREATE INDEX IF NOT EXISTS idx_intel_schedule_when ON intel_schedule(scheduled_at);
+CREATE INDEX IF NOT EXISTS idx_intel_schedule_cat ON intel_schedule(category, scheduled_at);
+CREATE INDEX IF NOT EXISTS idx_intel_schedule_verify ON intel_schedule(is_verification_point, scheduled_at);
+
+
 -- ── 已下线模块的历史数据（v1.3）────────────────────────────
 -- 关系图 / 事件标注模块已移除：geo_events、event_summaries、event_relations、
 -- news_event_tags、region_narratives、hour_causal_narratives 不再由代码写入，
