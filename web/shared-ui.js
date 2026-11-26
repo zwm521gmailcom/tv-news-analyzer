@@ -26,13 +26,8 @@ if (typeof window.I18N === 'undefined') {
   const NAV_ITEMS = [
     { href: '/',       key: 'home' },
     { href: '/analytics', key: 'analytics' },
-    { href: '/timeline',  key: 'timeline' },
-    { href: '/graph',     key: 'graph' },
-    { href: '/graph3d',   key: 'graph3d' },
-    { href: '/trade',     key: 'trade' },
-    { href: '/premium',   key: 'premium' },
+    { href: '/calendar',  key: 'calendar' },
     { href: '/system',  key: 'system' },
-    { href: '/history', key: 'history' },
   ];
 
   const RUNTIME_ENDPOINT = '/api/runtime';

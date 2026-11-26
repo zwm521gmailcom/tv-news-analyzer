@@ -12,7 +12,7 @@ import sys
 import gzip
 import shutil
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from collections import Counter
 from statistics import median
 from typing import Optional
@@ -438,6 +438,59 @@ def api_intel_events():
     })
 
 
+# ── 情报板块：重要事项时间表 API（v1.4 C1，只读）──────────────
+@app.route("/api/calendar")
+def api_calendar():
+    """未来重要事项日程。当前来源为内置宏观日历（builtin）。
+
+    只读：不写 intel_schedule。内置日历是纯数据，展开是确定性的。
+    approx 条目保留精度标记，前端不得显示成确定日期；
+    as_of 超期的条目带 needs_review，提示「待核实」。
+    """
+    from config.macro_calendar import expand_calendar
+
+    try:
+        days = max(1, min(int(request.args.get("days", 14)), 365))
+    except (TypeError, ValueError):
+        days = 14
+    category = (request.args.get("category") or "all").strip().lower()
+    region = (request.args.get("region") or "all").strip().upper()
+    verification_only = request.args.get("verification_only", "").lower() in ("1", "true", "yes")
+    include_past = request.args.get("include_past", "").lower() in ("1", "true", "yes")
+
+    now = datetime.now(timezone(timedelta(hours=8)))
+    today = now.date()
+    start = today - timedelta(days=30) if include_past else today
+    end = today + timedelta(days=days)
+
+    items = expand_calendar(start, end, today=today)
+    if category != "all":
+        items = [i for i in items if i["category"] == category]
+    if region != "ALL":
+        items = [i for i in items if i["region"] == region]
+    if verification_only:
+        items = [i for i in items if i["is_verification_point"]]
+
+    rank = {"high": 0, "medium": 1, "low": 2}
+    grouped: dict[str, list[dict]] = {}
+    for item in items:
+        grouped.setdefault(item["date"], []).append(item)
+    groups = []
+    for day in sorted(grouped):
+        rows = sorted(grouped[day], key=lambda i: (rank.get(i["importance"], 9), i["title"]))
+        groups.append({"date": day, "items": rows})
+
+    return jsonify({
+        "ok": True,
+        "days": days,
+        "today": today.isoformat(),
+        "count": len(items),
+        "items": items,
+        "groups": groups,
+        "sources": ["builtin"],
+    })
+
+
 # ── Pages ─────────────────────────────────────────────────
 
 @app.route("/")
@@ -447,6 +500,10 @@ def index():
 @app.route("/analytics")
 def analytics():
     return send_from_directory(WEB_DIR, "analytics.html")
+
+@app.route("/calendar")
+def calendar_page():
+    return send_from_directory(WEB_DIR, "calendar.html")
 
 @app.route("/system")
 def system_page():

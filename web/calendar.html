@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TV News — 重要事项时间表</title>
+<style>
+:root {
+  --bg: #0b0e16;
+  --panel: #121827;
+  --panel-strong: #172035;
+  --border: rgba(255,255,255,.08);
+  --border-hi: rgba(255,255,255,.16);
+  --text: #e8ecf6;
+  --text-2: #a8b2c8;
+  --muted: #6b7690;
+  --accent: #4c8dff;
+  --high: #ff6b6b;
+  --medium: #ffb454;
+  --low: #6b7690;
+  --warn: #ffb454;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+}
+.topbar {
+  position: sticky; top: 0; z-index: 20; display: flex; align-items: center;
+  justify-content: space-between; gap: 16px; padding: 12px 20px;
+  background: rgba(11,14,22,.92); backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border);
+}
+.topbar-left { display: flex; align-items: center; gap: 20px; min-width: 0; }
+.logo { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+.logo-icon { font-size: 18px; }
+.nav-links { display: flex; gap: 4px; flex-wrap: wrap; }
+.nav-link {
+  padding: 5px 10px; border-radius: 6px; color: var(--text-2);
+  text-decoration: none; font-size: 13px;
+}
+.nav-link:hover { background: var(--panel); color: var(--text); }
+.nav-link.active { background: var(--panel-strong); color: var(--text); }
+.live-badge {
+  display: flex; align-items: center; gap: 6px; font-size: 11px;
+  color: var(--text-2); font-family: var(--font-mono);
+}
+.live-dot { width: 6px; height: 6px; border-radius: 50%; background: #2ecc71; }
+.page { max-width: 1080px; margin: 0 auto; padding: 24px 20px 60px; }
+.page-heading { margin-bottom: 20px; }
+.eyebrow {
+  font-size: 11px; letter-spacing: .12em; color: var(--muted);
+  font-family: var(--font-mono); text-transform: uppercase;
+}
+h1 { margin: 6px 0 8px; font-size: 24px; }
+.page-subtitle { margin: 0; color: var(--text-2); font-size: 13px; max-width: 720px; }
+.controls {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+  padding: 12px 14px; background: var(--panel); border: 1px solid var(--border);
+  border-radius: 8px; margin-bottom: 18px;
+}
+.control-group { display: flex; align-items: center; gap: 6px; }
+.control-label { font-size: 11px; color: var(--muted); }
+select, button.chip {
+  background: var(--panel-strong); color: var(--text); border: 1px solid var(--border);
+  border-radius: 6px; padding: 5px 9px; font-size: 12px; cursor: pointer;
+}
+button.chip.active { border-color: var(--accent); color: var(--accent); }
+.summary { font-size: 12px; color: var(--text-2); margin-left: auto; font-family: var(--font-mono); }
+.day-group { margin-bottom: 20px; }
+.day-header {
+  display: flex; align-items: baseline; gap: 10px; padding-bottom: 8px;
+  border-bottom: 1px solid var(--border); margin-bottom: 10px;
+}
+.day-date { font-family: var(--font-mono); font-size: 15px; font-weight: 600; }
+.day-meta { font-size: 11px; color: var(--muted); }
+.countdown { font-size: 11px; color: var(--accent); font-family: var(--font-mono); }
+.item {
+  display: flex; gap: 12px; align-items: flex-start; padding: 10px 12px;
+  background: var(--panel); border: 1px solid var(--border);
+  border-left: 3px solid var(--low); border-radius: 6px; margin-bottom: 8px;
+}
+.item.importance-high { border-left-color: var(--high); }
+.item.importance-medium { border-left-color: var(--medium); }
+.item-body { flex: 1; min-width: 0; }
+.item-title { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+.item-meta { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--muted); }
+.tag {
+  padding: 1px 6px; border-radius: 4px; background: var(--panel-strong);
+  border: 1px solid var(--border); font-family: var(--font-mono);
+}
+.tag.approx { color: var(--warn); border-color: rgba(255,180,84,.4); }
+.tag.review { color: var(--warn); border-color: rgba(255,180,84,.4); }
+.tag.verify { color: var(--accent); border-color: rgba(76,141,255,.4); }
+.item-note { margin-top: 5px; font-size: 12px; color: var(--text-2); }
+.symbols { margin-top: 5px; font-size: 11px; color: var(--muted); font-family: var(--font-mono); }
+.state {
+  padding: 28px 16px; text-align: center; color: var(--text-2);
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+}
+.state.error { color: var(--high); }
+.notice {
+  padding: 10px 12px; margin-bottom: 16px; font-size: 12px; color: var(--text-2);
+  background: rgba(255,180,84,.08); border: 1px solid rgba(255,180,84,.25);
+  border-radius: 6px;
+}
+@media (max-width: 640px) {
+  .page { padding: 16px 12px 40px; }
+  .controls { gap: 8px; }
+  .summary { margin-left: 0; width: 100%; }
+  h1 { font-size: 20px; }
+}
+</style>
+<link rel="stylesheet" href="/static/shared-ui.css">
+<script defer src="/static/shared-ui.js"></script>
+<script defer src="/static/i18n.js"></script>
+<script defer src="/static/calendar.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-left">
+    <div class="logo"><div class="logo-icon">🗓️</div><span>TV News</span></div>
+    <nav class="nav-links" aria-label="主导航">
+      <a href="/" class="nav-link">看板</a>
+      <a href="/analytics" class="nav-link">分析</a>
+      <a href="/calendar" class="nav-link active">时间表</a>
+      <a href="/system" class="nav-link">系统</a>
+    </nav>
+  </div>
+  <div class="topbar-right"><div class="live-badge"><span class="live-dot"></span>LIVE</div></div>
+</header>
+
+<main class="page">
+  <div class="page-heading">
+    <div class="eyebrow">FORWARD CALENDAR</div>
+    <h1>重要事项时间表</h1>
+    <p class="page-subtitle">未来将要发生的宏观与政策事件。日期标注为「约」的条目来自发布规律推导，不是官方确定日；标记「待核实」的条目其日程已久未复核。</p>
+  </div>
+
+  <div class="controls">
+    <div class="control-group">
+      <span class="control-label">窗口</span>
+      <select id="days-select">
+        <option value="7">未来 7 天</option>
+        <option value="14" selected>未来 14 天</option>
+        <option value="30">未来 30 天</option>
+        <option value="90">未来 90 天</option>
+      </select>
+    </div>
+    <div class="control-group">
+      <span class="control-label">类别</span>
+      <select id="category-select">
+        <option value="all">全部</option>
+        <option value="macro">宏观数据</option>
+        <option value="policy">政策</option>
+        <option value="market_ops">市场操作</option>
+      </select>
+    </div>
+    <div class="control-group">
+      <span class="control-label">地区</span>
+      <select id="region-select">
+        <option value="all">全部</option>
+        <option value="US">美国</option>
+        <option value="CN">中国</option>
+        <option value="EU">欧元区</option>
+        <option value="JP">日本</option>
+      </select>
+    </div>
+    <button class="chip" id="verify-toggle" type="button">仅验证点</button>
+    <button class="chip" id="past-toggle" type="button">含已过期</button>
+    <span class="summary" id="summary">加载中…</span>
+  </div>
+
+  <div id="notice"></div>
+  <div id="content"><div class="state">正在加载日程…</div></div>
+</main>
+</body>
+</html>
