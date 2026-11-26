@@ -448,6 +448,7 @@ def api_calendar():
     as_of 超期的条目带 needs_review，提示「待核实」。
     """
     from config.macro_calendar import expand_calendar
+    from pipeline.intel_schedule import load_persisted, merge_schedule
 
     try:
         days = max(1, min(int(request.args.get("days", 14)), 365))
@@ -463,7 +464,14 @@ def api_calendar():
     start = today - timedelta(days=30) if include_past else today
     end = today + timedelta(days=days)
 
-    items = expand_calendar(start, end, today=today)
+    builtin_items = expand_calendar(start, end, today=today)
+    # Dual source: the maintained macro calendar plus events extracted from news.
+    # Builtin keeps authority over date/importance; the news citation is retained.
+    start_ts = int(datetime(start.year, start.month, start.day, tzinfo=timezone(timedelta(hours=8))).timestamp())
+    end_ts = int(datetime(end.year, end.month, end.day, 23, 59,
+                          tzinfo=timezone(timedelta(hours=8))).timestamp())
+    extracted_items = load_persisted(start_ts, end_ts)
+    items = merge_schedule(builtin_items, extracted_items)
     if category != "all":
         items = [i for i in items if i["category"] == category]
     if region != "ALL":
@@ -487,7 +495,9 @@ def api_calendar():
         "count": len(items),
         "items": items,
         "groups": groups,
-        "sources": ["builtin"],
+        "sources": ["builtin", "news_extracted"],
+        "builtin_count": len(builtin_items),
+        "extracted_count": len(extracted_items),
     })
 
 
