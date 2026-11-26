@@ -11,8 +11,11 @@ WEIGHTS: dict[str, float] = {
     "is_urgent": 3.0,            # urgency == 1
     "member_count": 1.5,         # multiplied by log(1 + member_count)
     "provider_tier": 1.2,        # top-tier wire services score higher
-    "has_symbols": 1.0,          # transmissible to instruments
-    "symbol_breadth": 0.8,       # multiplied by min(1, distinct_symbols / 5)
+    "has_symbols": 0.4,          # transmissible to instruments (weak signal:
+                                 # macro policy stories often carry no symbol yet
+                                 # matter more than a niche token notice)
+    "symbol_breadth": 0.3,       # multiplied by min(1, distinct_symbols / 5)
+    "is_macro_policy": 1.6,      # central banks / rates / inflation / tariffs
     "body_substance": 0.5,       # multiplied by a length bucket in [0, 1]
     "is_pure_price_recap": -1.0, # "X up Y%" style recaps carry little signal
 }

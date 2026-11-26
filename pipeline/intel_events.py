@@ -51,8 +51,27 @@ def _grams(text: str, n: int = 3) -> set[str]:
     return {padded[i:i + n] for i in range(len(padded) - n + 1)}
 
 
+_STOPWORDS = frozenset({
+    "the", "a", "an", "of", "on", "in", "at", "to", "for", "as", "and", "or",
+    "is", "are", "was", "were", "be", "been", "with", "after", "before", "by",
+    "from", "its", "it", "that", "this", "over", "amid", "update", "says", "say",
+})
+
+
+def _tokens(text: str) -> set[str]:
+    return {t for t in normalize_title(text).split()
+            if len(t) > 2 and t not in _STOPWORDS}
+
+
 def title_similarity(a: str, b: str) -> float:
-    """Character 3-gram Jaccard similarity on normalized titles, in [0, 1]."""
+    """Similarity in [0, 1], blending word overlap with character 3-grams.
+
+    Real wire headlines describe one event from different angles ("Bank of Korea
+    Resumes Rate Hikes" vs "Bank of Korea: Rate Decision Wasn't Unanimous"), so
+    pure character n-grams score them ~0.17 and never merge. Word overlap on
+    content tokens captures the shared subject; char grams still catch
+    punctuation-only variants. The max of the two keeps both behaviours.
+    """
     na, nb = normalize_title(a), normalize_title(b)
     if not na and not nb:
         return 1.0
@@ -60,12 +79,16 @@ def title_similarity(a: str, b: str) -> float:
         return 0.0
     if na == nb:
         return 1.0
+
+    ta, tb = _tokens(a), _tokens(b)
+    word_sim = 0.0
+    if ta and tb:
+        word_sim = len(ta & tb) / min(len(ta), len(tb))
+
     ga, gb = _grams(na), _grams(nb)
-    if not ga or not gb:
-        return 0.0
-    inter = len(ga & gb)
-    union = len(ga | gb)
-    return inter / union if union else 0.0
+    char_sim = (len(ga & gb) / len(ga | gb)) if ga and gb else 0.0
+
+    return max(word_sim, char_sim)
 
 
 def _loads(value: Any, default: Any) -> Any:
@@ -93,6 +116,22 @@ def _symbols(row: dict) -> list[str]:
 
 def _is_price_recap(title: str) -> bool:
     return bool(_RECAP_RE.search(str(title or "")))
+
+
+# Macro-policy subjects move whole asset classes; they must not lose to a niche
+# token notice merely because the wire story carries no ticker symbol.
+_MACRO_RE = re.compile(
+    r"(central bank|federal reserve|\bfed\b|\bfomc\b|\becb\b|\bboj\b|\bpbo c?\b"
+    r"|bank of (korea|japan|england|canada|america)|rate (hike|cut|decision|hold)"
+    r"|interest rate|inflation|\bcpi\b|\bpce\b|nonfarm|payrolls|\bgdp\b|\bpmi\b"
+    r"|tariff|trade war|sanction|stimulus|quantitative|treasury yield|policy rate"
+    r"|央行|美联储|加息|降息|利率|通胀|关税|财政|货币政策)",
+    re.IGNORECASE,
+)
+
+
+def _is_macro_policy(title: str) -> bool:
+    return bool(_MACRO_RE.search(str(title or "")))
 
 
 def _body_bucket(length: int) -> float:
@@ -165,6 +204,7 @@ def _score_event(members: list[dict], symbols: list[str], providers: list[str],
         "has_symbols": weights["has_symbols"] * (1.0 if symbols else 0.0),
         "symbol_breadth": weights["symbol_breadth"] * min(1.0, len(symbols) / 5.0),
         "body_substance": weights["body_substance"] * _body_bucket(body_len),
+        "is_macro_policy": weights.get("is_macro_policy", 0.0) * (1.0 if _is_macro_policy(title) else 0.0),
         "is_pure_price_recap": weights["is_pure_price_recap"] * (1.0 if _is_price_recap(title) else 0.0),
     }
     return sum(breakdown.values()), breakdown
@@ -215,3 +255,168 @@ def build_events(rows: Iterable[dict]) -> list[dict]:
 
     events.sort(key=lambda e: (-e["score"], -e["last_seen"], e["event_id"]))
     return events
+
+def truncate_body(body: Optional[str], limit: Optional[int] = None) -> str:
+    """Cap a body while keeping both head and tail.
+
+    Leads carry the claim; tails often carry the qualification or the number
+    that matters, so a plain prefix cut would lose signal.
+    """
+    text = str(body or "")
+    cap = int(limit if limit is not None else W.BODY_TRUNCATE_CHARS)
+    if len(text) <= cap:
+        return text
+    marker = " … "
+    room = max(0, cap - len(marker))
+    head = room * 2 // 3
+    tail = room - head
+    return text[:head] + marker + (text[-tail:] if tail else "")
+
+
+def _provider_counts(events: list[dict]) -> Counter:
+    counts: Counter = Counter()
+    for ev in events:
+        for prov in ev.get("providers") or []:
+            counts[prov] += 1
+    return counts
+
+
+
+
+def select_evidence(events: list[dict], top_n: Optional[int] = None) -> list[dict]:
+    """Pick the evidence bundle.
+
+    Contract, in priority order:
+      1. Never exceed `top_n` (capped at SELECTION_MAX_N).
+      2. Prefer urgent events and market spread — *targets*, met when the pool allows.
+      3. No major provider may exceed MAX_SINGLE_PROVIDER_SHARE of the **final**
+         bundle. Hard ceiling, so the bundle may be shorter than `top_n`: a
+         shorter diverse bundle beats a long one dominated by one outlet.
+      4. Never return empty when candidates exist; a single-major-provider pool
+         is exempt from the ceiling because it cannot be diversified.
+
+    A pure score sort collapses onto one market and one wire service: measured
+    provider concentration in the last 48h reaches ~30% for a single outlet.
+    """
+    ordered = sorted(events, key=lambda e: (-e["score"], -e["last_seen"], e["event_id"]))
+    for ev in ordered:
+        ev["is_selected"] = 0
+
+    limit = max(0, min(int(top_n if top_n is not None else W.SELECTION_TOP_N),
+                       W.SELECTION_MAX_N))
+    if limit == 0 or not ordered:
+        return []
+
+    pool_counts = _provider_counts(ordered)
+    major = {p for p, n in pool_counts.items() if n >= max(2, int(0.2 * len(ordered)))}
+    # The ceiling only makes sense when selection can actually change the mix.
+    # Two cases make it unsatisfiable by construction:
+    #   * a single major provider (nothing to diversify toward)
+    #   * every candidate carries the same provider set (e.g. one story filed by
+    #     several wires and correctly clustered into one multi-provider event) —
+    #     picking any subset yields the same shares.
+    provider_sets = {frozenset(e.get("providers") or []) for e in ordered}
+    enforce_ceiling = len(major) > 1 and len(provider_sets) > 1
+
+    picked: list[dict] = []
+    picked_ids: set[str] = set()
+
+    # Per-provider allowance is fixed against the TARGET bundle size. Checking
+    # against the running size is too permissive early on: the first provider
+    # fills up while the bundle is small, and the final mix ends up skewed.
+    allowance = max(1, int(math.floor(W.MAX_SINGLE_PROVIDER_SHARE * limit)))
+
+    def would_exceed(ev: dict) -> bool:
+        if not enforce_ceiling:
+            return False
+        counts = _provider_counts(picked)
+        for prov in set(ev.get("providers") or []) & major:
+            if counts.get(prov, 0) + 1 > allowance:
+                return True
+        return False
+
+    def take(ev: dict) -> bool:
+        if ev["event_id"] in picked_ids or len(picked) >= limit:
+            return False
+        if would_exceed(ev):
+            return False
+        picked.append(ev)
+        picked_ids.add(ev["event_id"])
+        ev["is_selected"] = 1
+        return True
+
+    for ev in ordered:
+        if sum(1 for p in picked if p["urgency_max"] == 1) >= W.MIN_URGENT_IF_AVAILABLE:
+            break
+        if ev["urgency_max"] == 1:
+            take(ev)
+
+    covered = {m for p in picked for m in p["markets"]}
+    for ev in ordered:
+        if len(covered) >= W.MIN_DISTINCT_MARKETS:
+            break
+        new_markets = set(ev["markets"]) - covered
+        if new_markets and take(ev):
+            covered |= new_markets
+
+    for ev in ordered:
+        if len(picked) >= limit:
+            break
+        take(ev)
+
+    if not picked:
+        for ev in ordered:
+            if len(picked) >= limit:
+                break
+            picked.append(ev)
+            picked_ids.add(ev["event_id"])
+            ev["is_selected"] = 1
+
+    picked.sort(key=lambda e: (-e["score"], -e["last_seen"], e["event_id"]))
+    return picked
+
+
+def detect_data_gap(rows: Iterable[dict], cutoff: int) -> dict:
+    """Describe staleness and internal holes in the archive.
+
+    The live DB has two real gaps (09-07→09-29 and 10-09→11-24). Any claim of
+    continuity across a hole is unsupported, so the packet must carry them
+    explicitly instead of letting the model assume an unbroken series.
+    """
+    cutoff = int(cutoff)
+    stamps = sorted({int(r.get("published") or 0) for r in (rows or [])
+                     if isinstance(r, dict) and int(r.get("published") or 0) > 0})
+    if not stamps:
+        return {
+            "has_news": False, "newest_news_at": None, "gap_hours": None,
+            "is_stale": True, "coverage_gaps": [],
+            "note": "no news rows available; no current-state claim is possible",
+        }
+
+    newest = stamps[-1]
+    gap_hours = max(0.0, (cutoff - newest) / 3600.0)
+    is_stale = gap_hours > W.STALE_AFTER_HOURS
+
+    holes: list[dict] = []
+    day = 86400
+    for prev, nxt in zip(stamps, stamps[1:]):
+        span = (nxt - prev) / day
+        if span > 3:  # more than a long weekend
+            holes.append({"start": prev, "end": nxt, "days": round(span, 1)})
+
+    note = (
+        f"newest evidence is {gap_hours / 24.0:.1f} days older than cutoff; "
+        "treat conclusions as historical and do not present them as current"
+        if is_stale else "evidence is fresh relative to cutoff"
+    )
+    if holes:
+        note += f"; archive contains {len(holes)} coverage gap(s) — no continuity claim may span them"
+
+    return {
+        "has_news": True,
+        "newest_news_at": newest,
+        "gap_hours": round(gap_hours, 2),
+        "is_stale": is_stale,
+        "coverage_gaps": holes,
+        "note": note,
+    }
