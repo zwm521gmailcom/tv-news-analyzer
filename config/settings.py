@@ -58,31 +58,20 @@ TV_PRICE_SYMBOLS: list[str] = _parse_list(
 ENABLE_PRICE_TRACKER = os.getenv("ENABLE_PRICE_TRACKER", "false").lower() == "true"
 
 # ── AI Provider ────────────────────────────────────────────
-# MiniMax API（用于 AI 叙事生成，替代 Ollama）
+# MiniMax API 配置。v1.3 起洞察模块已移除，这里只保留 provider 配置本身，
+# 供 /system 与 /config/backfill 展示；新的洞察方案接入时再决定如何使用。
 MINIMAX_API_KEY: str = os.getenv("MINIMAX_API_KEY", "")
 MINIMAX_BASE_URL: str = os.getenv("MINIMAX_BASE_URL", "https://api.minimaxi.com/anthropic/v1")
 MINIMAX_MODEL: str = os.getenv("MINIMAX_MODEL", "MiniMax-M3")
 
-# ── AI 自主交易代理 (v1.2) ───────────────────────────────────
-# Risk limits for autonomous paper trading. Persisted in system_state for pause flag.
-# (config defaults; pause flag + per-ticker live state live in DB)
-MAX_POSITION_USD: float = float(os.getenv("MAX_POSITION_USD", "100"))   # 单笔最大 USD
-MAX_TICKER_USD: float = float(os.getenv("MAX_TICKER_USD", "500"))       # 单 ticker 累计 USD
-MAX_POSITIONS: int = int(os.getenv("MAX_POSITIONS", "0"))                # 最大同时持仓（0 = 不限）
-MAX_DAILY_LOSS: float = float(os.getenv("MAX_DAILY_LOSS", "-300"))     # 今日最大亏损 (USD, 负数) 熔断
-TRADE_REFLECTOR_HOUR: int = int(os.getenv("TRADE_REFLECTOR_HOUR", "23"))  # 每日 AI 自我反思时刻
-TRADE_REVIEW_INTERVAL_HOURS: int = int(os.getenv("TRADE_REVIEW_INTERVAL_HOURS", "6"))  # 持仓 Review 频率
-
-# horizon-aware 止盈/止损参数 (v1.2.2+)
-PROFIT_LOCK_BY_HORIZON: dict[str, float] = {
-    "daily":   float(os.getenv("PROFIT_LOCK_DAILY",   "15")),
-    "3day":    float(os.getenv("PROFIT_LOCK_3DAY",    "20")),
-    "weekly":  float(os.getenv("PROFIT_LOCK_WEEKLY",  "40")),
-    "monthly": float(os.getenv("PROFIT_LOCK_MONTHLY", "60")),
-}
-STOP_LOSS_BY_HORIZON: dict[str, float] = {
-    "daily":   float(os.getenv("STOP_LOSS_DAILY",   "-8")),
-    "3day":    float(os.getenv("STOP_LOSS_3DAY",    "-12")),
-    "weekly":  float(os.getenv("STOP_LOSS_WEEKLY",  "-15")),
-    "monthly": float(os.getenv("STOP_LOSS_MONTHLY", "-25")),
-}
+# ── 情报板块推理通道（v1.4 P2）────────────────────────────────
+# 千问 Token Plan，OpenAI 兼容端点。实测可用模型 deepseek-v4.1-flash-1017。
+# API key 不在此处、也不在 .env：由 core/qianwen_client 在调用时从
+# ~/.dsh/.credentials.yaml 的 DASHSCOPE_API_KEY 读取，避免密钥散落。
+INTEL_MODEL: str = os.getenv("INTEL_MODEL", "deepseek-v4.1-flash-1017")
+INTEL_BASE_URL: str = os.getenv(
+    "INTEL_BASE_URL", "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+)
+INTEL_REASONING_EFFORT: str = os.getenv("INTEL_REASONING_EFFORT", "high")
+INTEL_MAX_TOKENS: int = int(os.getenv("INTEL_MAX_TOKENS", "8192"))
+INTEL_TIMEOUT_SECONDS: int = int(os.getenv("INTEL_TIMEOUT_SECONDS", "300"))
