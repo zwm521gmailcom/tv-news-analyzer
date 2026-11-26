@@ -26,6 +26,7 @@ if (typeof window.I18N === 'undefined') {
   const NAV_ITEMS = [
     { href: '/',       key: 'home' },
     { href: '/analytics', key: 'analytics' },
+    { href: '/intel',     key: 'intel' },
     { href: '/calendar',  key: 'calendar' },
     { href: '/system',  key: 'system' },
   ];

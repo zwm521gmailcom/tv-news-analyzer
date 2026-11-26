@@ -501,6 +501,88 @@ def api_calendar():
     })
 
 
+# ── 情报板块：叙事推演 API（v1.4 P3，只读）──────────────────────
+def _intel_thread_rows(db, where: str = "", params: tuple = ()) -> list[dict]:
+    """Assemble threads with their latest-run links and scenarios."""
+    threads = [dict(r) for r in db.execute(
+        f"SELECT * FROM intel_threads {where} ORDER BY updated_at DESC", params)]
+    if not threads:
+        return []
+
+    cited: set[str] = set()
+    for th in threads:
+        run_id = th.get("last_run_id")
+        th["links"] = [dict(r) for r in db.execute(
+            """SELECT seq, kind, claim, evidence_news_ids, confidence, run_id
+               FROM intel_links WHERE thread_id=? AND run_id=? ORDER BY seq""",
+            (th["thread_id"], run_id))]
+        th["scenarios"] = [dict(r) for r in db.execute(
+            """SELECT scenario_id, label, probability, narrative, trigger_conditions,
+                      falsifiers, due_date, outcome, outcome_note, resolved_at, run_id
+               FROM intel_scenarios WHERE thread_id=? AND run_id=? ORDER BY probability DESC""",
+            (th["thread_id"], run_id))]
+        for field in ("affected_symbols", "watch_points"):
+            try:
+                th[field] = json.loads(th.get(field) or "[]")
+            except (TypeError, ValueError):
+                th[field] = []
+        for link in th["links"]:
+            try:
+                link["evidence_news_ids"] = json.loads(link.get("evidence_news_ids") or "[]")
+            except (TypeError, ValueError):
+                link["evidence_news_ids"] = []
+            cited.update(link["evidence_news_ids"])
+        for sc in th["scenarios"]:
+            for field in ("trigger_conditions", "falsifiers"):
+                try:
+                    sc[field] = json.loads(sc.get(field) or "[]")
+                except (TypeError, ValueError):
+                    sc[field] = []
+
+    # Resolve citations to real headlines so every claim is checkable in the UI.
+    evidence_map: dict[str, dict] = {}
+    if cited:
+        marks = ",".join("?" for _ in cited)
+        for row in db.execute(
+            f"""SELECT id, title, published, provider, market FROM raw_news
+                WHERE id IN ({marks})""", tuple(sorted(cited))):
+            evidence_map[str(row["id"])] = dict(row)
+    for th in threads:
+        for link in th["links"]:
+            link["evidence"] = [evidence_map[i] for i in link["evidence_news_ids"]
+                                if i in evidence_map]
+    return threads
+
+
+@app.route("/api/intel/threads")
+def api_intel_threads():
+    status = (request.args.get("status") or "").strip().lower()
+    allowed = {"emerging", "developing", "resolving", "dormant"}
+    db = get_db()
+    try:
+        if status in allowed:
+            threads = _intel_thread_rows(db, "WHERE status=?", (status,))
+        else:
+            threads = _intel_thread_rows(db)
+        newest = db.execute("SELECT MAX(updated_at) FROM intel_threads").fetchone()[0]
+    finally:
+        db.close()
+    return jsonify({"ok": True, "count": len(threads), "threads": threads,
+                    "latest_at": newest})
+
+
+@app.route("/api/intel/threads/<thread_id>")
+def api_intel_thread(thread_id):
+    db = get_db()
+    try:
+        rows = _intel_thread_rows(db, "WHERE thread_id=?", (thread_id,))
+    finally:
+        db.close()
+    if not rows:
+        return jsonify({"ok": False, "error": "thread_not_found"}), 404
+    return jsonify({"ok": True, "thread": rows[0]})
+
+
 # ── Pages ─────────────────────────────────────────────────
 
 @app.route("/")
@@ -510,6 +592,10 @@ def index():
 @app.route("/analytics")
 def analytics():
     return send_from_directory(WEB_DIR, "analytics.html")
+
+@app.route("/intel")
+def intel_page():
+    return send_from_directory(WEB_DIR, "intel.html")
 
 @app.route("/calendar")
 def calendar_page():

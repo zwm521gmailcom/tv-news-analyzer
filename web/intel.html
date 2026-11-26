@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TV News — 情报推演</title>
+<style>
+:root {
+  --bg: #0b0e16; --panel: #121827; --panel-strong: #172035;
+  --border: rgba(255,255,255,.08); --text: #e8ecf6; --text-2: #a8b2c8; --muted: #6b7690;
+  --accent: #4c8dff; --up: #2ecc71; --down: #ff6b6b; --warn: #ffb454;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; background:var(--bg); color:var(--text);
+  font:14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; }
+.topbar { position: sticky; top: 0; z-index:20; display:flex; align-items:center;
+  justify-content:space-between; gap:16px; padding:12px 20px;
+  background:rgba(11,14,22,.92); backdrop-filter:blur(8px); border-bottom:1px solid var(--border); }
+.topbar-left { display:flex; align-items:center; gap:20px; min-width:0; }
+.logo { display:flex; align-items:center; gap:8px; font-weight:700; }
+.nav-links { display:flex; gap:4px; flex-wrap:wrap; }
+.nav-link { padding:5px 10px; border-radius:6px; color:var(--text-2); text-decoration:none; font-size:13px; }
+.nav-link:hover { background:var(--panel); color:var(--text); }
+.nav-link.active { background:var(--panel-strong); color:var(--text); }
+.live-badge { display:flex; align-items:center; gap:6px; font-size:11px; color:var(--text-2); font-family:var(--font-mono); }
+.live-dot { width:6px; height:6px; border-radius:50%; background:#2ecc71; }
+.page { max-width:1080px; margin:0 auto; padding:24px 20px 60px; }
+.eyebrow { font-size:11px; letter-spacing:.12em; color:var(--muted); font-family:var(--font-mono); text-transform:uppercase; }
+h1 { margin:6px 0 8px; font-size:24px; }
+.page-subtitle { margin:0 0 18px; color:var(--text-2); font-size:13px; max-width:760px; }
+.controls { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:12px 14px;
+  background:var(--panel); border:1px solid var(--border); border-radius:8px; margin-bottom:18px; }
+.control-label { font-size:11px; color:var(--muted); }
+select { background:var(--panel-strong); color:var(--text); border:1px solid var(--border);
+  border-radius:6px; padding:5px 9px; font-size:12px; }
+.summary { margin-left:auto; font-size:12px; color:var(--text-2); font-family:var(--font-mono); }
+.thread { background:var(--panel); border:1px solid var(--border); border-radius:8px;
+  padding:16px; margin-bottom:16px; }
+.thread-head { display:flex; align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:8px; }
+.thread-title { font-size:16px; font-weight:600; flex:1; min-width:200px; }
+.badge { padding:2px 8px; border-radius:4px; font-size:11px; font-family:var(--font-mono);
+  background:var(--panel-strong); border:1px solid var(--border); color:var(--text-2); }
+.badge.emerging { color:var(--accent); border-color:rgba(76,141,255,.4); }
+.badge.developing { color:var(--warn); border-color:rgba(255,180,84,.4); }
+.badge.resolving { color:var(--up); border-color:rgba(46,204,113,.4); }
+.thread-summary { color:var(--text-2); font-size:13px; margin-bottom:10px; }
+.section-label { font-size:11px; letter-spacing:.08em; color:var(--muted);
+  font-family:var(--font-mono); text-transform:uppercase; margin:14px 0 8px; }
+.mechanism { font-size:13px; color:var(--text-2); padding:10px 12px;
+  background:var(--panel-strong); border-radius:6px; border-left:2px solid var(--accent); }
+.chain { display:flex; flex-direction:column; gap:8px; }
+.link { display:flex; gap:10px; align-items:flex-start; padding:10px 12px;
+  background:var(--panel-strong); border-radius:6px; border-left:2px solid var(--muted); }
+.link.kind-trigger { border-left-color:var(--warn); }
+.link.kind-mechanism { border-left-color:var(--accent); }
+.link.kind-impact { border-left-color:var(--up); }
+.link.kind-second_order { border-left-color:#a78bfa; }
+.link-seq { font-family:var(--font-mono); font-size:11px; color:var(--muted); min-width:18px; }
+.link-body { flex:1; min-width:0; }
+.link-kind { font-size:10px; font-family:var(--font-mono); color:var(--muted); text-transform:uppercase; }
+.link-claim { font-size:13px; margin:3px 0 5px; }
+.evidence { display:flex; flex-wrap:wrap; gap:6px; }
+.ev-ref { font-size:11px; color:var(--accent); text-decoration:none; padding:1px 6px;
+  border:1px solid rgba(76,141,255,.3); border-radius:4px; font-family:var(--font-mono); }
+.ev-ref:hover { background:rgba(76,141,255,.12); }
+.confidence { font-size:10px; color:var(--muted); font-family:var(--font-mono); }
+.scenarios { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:10px; }
+.scenario { padding:12px; background:var(--panel-strong); border:1px solid var(--border); border-radius:6px; }
+.scenario-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin-bottom:6px; }
+.scenario-label { font-size:13px; font-weight:600; }
+.prob { font-family:var(--font-mono); font-size:15px; color:var(--accent); }
+.prob-bar { height:3px; background:rgba(255,255,255,.08); border-radius:2px; margin-bottom:8px; overflow:hidden; }
+.prob-fill { height:100%; background:var(--accent); }
+.scenario-narrative { font-size:12px; color:var(--text-2); margin-bottom:8px; }
+.cond-group { margin-top:6px; }
+.cond-title { font-size:10px; font-family:var(--font-mono); color:var(--muted); text-transform:uppercase; }
+.cond-list { margin:3px 0 0; padding-left:16px; font-size:12px; color:var(--text-2); }
+.cond-list.falsify { color:#ffb0b0; }
+.due { font-size:11px; color:var(--muted); font-family:var(--font-mono); margin-top:8px; }
+.outcome { font-size:10px; padding:1px 6px; border-radius:4px; font-family:var(--font-mono); }
+.outcome.pending { background:rgba(255,255,255,.06); color:var(--muted); }
+.outcome.confirmed { background:rgba(46,204,113,.15); color:var(--up); }
+.outcome.refuted { background:rgba(255,107,107,.15); color:var(--down); }
+.outcome.expired { background:rgba(255,180,84,.15); color:var(--warn); }
+.symbols { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.sym { font-size:11px; font-family:var(--font-mono); padding:1px 6px; border-radius:4px;
+  background:var(--panel-strong); border:1px solid var(--border); }
+.sym.up { color:var(--up); } .sym.down { color:var(--down); }
+.watch { font-size:12px; color:var(--text-2); margin-top:8px; }
+.state { padding:28px 16px; text-align:center; color:var(--text-2);
+  background:var(--panel); border:1px solid var(--border); border-radius:8px; }
+.state.error { color:var(--down); }
+.notice { padding:10px 12px; margin-bottom:16px; font-size:12px; color:var(--text-2);
+  background:rgba(255,180,84,.08); border:1px solid rgba(255,180,84,.25); border-radius:6px; }
+@media (max-width: 640px) {
+  .page { padding:16px 12px 40px; } h1 { font-size:20px; }
+  .summary { margin-left:0; width:100%; }
+  .scenarios { grid-template-columns:1fr; }
+}
+</style>
+<link rel="stylesheet" href="/static/shared-ui.css">
+<script defer src="/static/shared-ui.js"></script>
+<script defer src="/static/i18n.js"></script>
+<script defer src="/static/intel.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-left">
+    <div class="logo"><div class="logo-icon">🧭</div><span>TV News</span></div>
+    <nav class="nav-links" aria-label="主导航">
+      <a href="/" class="nav-link">看板</a>
+      <a href="/analytics" class="nav-link">分析</a>
+      <a href="/intel" class="nav-link active">情报</a>
+      <a href="/calendar" class="nav-link">时间表</a>
+      <a href="/system" class="nav-link">系统</a>
+    </nav>
+  </div>
+  <div class="topbar-right"><div class="live-badge"><span class="live-dot"></span>LIVE</div></div>
+</header>
+
+<main class="page">
+  <div class="eyebrow">NARRATIVE REASONING</div>
+  <h1>情报推演</h1>
+  <p class="page-subtitle">每条叙事线给出因果链、影响传导与条件化情景。每个论断都挂真实新闻证据；每个情景都写明触发条件与反证信号，到期可复盘。不含价格预测或买卖建议。</p>
+
+  <div class="controls">
+    <span class="control-label">阶段</span>
+    <select id="status-select">
+      <option value="">全部</option>
+      <option value="emerging">初现</option>
+      <option value="developing">发展中</option>
+      <option value="resolving">收敛中</option>
+      <option value="dormant">沉寂</option>
+    </select>
+    <span class="summary" id="summary">加载中…</span>
+  </div>
+
+  <div id="notice"></div>
+  <div id="content"><div class="state">正在加载叙事线…</div></div>
+</main>
+</body>
+</html>
