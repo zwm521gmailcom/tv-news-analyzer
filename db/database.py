@@ -86,6 +86,59 @@ CREATE INDEX IF NOT EXISTS idx_intel_schedule_cat ON intel_schedule(category, sc
 CREATE INDEX IF NOT EXISTS idx_intel_schedule_verify ON intel_schedule(is_verification_point, scheduled_at);
 
 
+-- ── 情报板块：叙事推演（v1.4 P2）──────────────────────────────
+-- L2 产出。append-only：历史版本靠 run_id 区分，不覆盖旧记录。
+CREATE TABLE IF NOT EXISTS intel_threads (
+    thread_id     TEXT PRIMARY KEY,
+    slug          TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'emerging',
+    first_run_id  TEXT,
+    last_run_id   TEXT,
+    created_at    INTEGER NOT NULL DEFAULT 0,
+    updated_at    INTEGER NOT NULL DEFAULT 0,
+    summary       TEXT,
+    mechanism     TEXT,
+    affected_symbols TEXT NOT NULL DEFAULT '[]',
+    watch_points  TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_intel_threads_slug ON intel_threads(slug);
+CREATE INDEX IF NOT EXISTS idx_intel_threads_updated ON intel_threads(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS intel_links (
+    link_id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id         TEXT NOT NULL,
+    run_id            TEXT NOT NULL,
+    seq               INTEGER NOT NULL,
+    kind              TEXT NOT NULL,
+    claim             TEXT NOT NULL,
+    evidence_news_ids TEXT NOT NULL DEFAULT '[]',
+    confidence        REAL NOT NULL DEFAULT 0.5,
+    created_at        INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(thread_id, run_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_intel_links_thread ON intel_links(thread_id, run_id, seq);
+
+CREATE TABLE IF NOT EXISTS intel_scenarios (
+    scenario_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id          TEXT NOT NULL,
+    run_id             TEXT NOT NULL,
+    label              TEXT NOT NULL,
+    probability        REAL NOT NULL,
+    narrative          TEXT,
+    trigger_conditions TEXT NOT NULL DEFAULT '[]',
+    falsifiers         TEXT NOT NULL DEFAULT '[]',
+    due_date           TEXT,
+    outcome            TEXT NOT NULL DEFAULT 'pending',
+    outcome_note       TEXT,
+    resolved_at        INTEGER,
+    created_at         INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(thread_id, run_id, label)
+);
+CREATE INDEX IF NOT EXISTS idx_intel_scenarios_thread ON intel_scenarios(thread_id, run_id);
+CREATE INDEX IF NOT EXISTS idx_intel_scenarios_due ON intel_scenarios(outcome, due_date);
+
+
 -- ── 已下线模块的历史数据（v1.3）────────────────────────────
 -- 关系图 / 事件标注模块已移除：geo_events、event_summaries、event_relations、
 -- news_event_tags、region_narratives、hour_causal_narratives 不再由代码写入，
