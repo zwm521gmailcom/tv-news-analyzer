@@ -74,6 +74,60 @@ def _iter_logoid_values(related_symbols: list[dict]) -> list[str]:
     return values
 
 
+# 交易所 / 符号前缀 → ISO 3166-1 alpha-2 国家代码
+#
+# 这是 country 推断的主力来源。接口返回的 ``relatedSymbols[].logoid`` 只有约
+# 1% 带 ``country/`` 前缀，而符号自带交易所前缀（``NSE:TCS``、``KRX:005930``）
+# 的覆盖率约 70%。只看 logoid 会让 country 字段几乎全空。
+#
+# 只收录能确定主权归属的交易所。指数/外汇/加密等无国家归属或跨国的前缀
+# 刻意不收录，避免把 ``TVC:SPX``、``FX:EURUSD`` 误标成某个国家。
+EXCHANGE_COUNTRY: dict[str, str] = {
+    # 美国
+    "NASDAQ": "US", "NYSE": "US", "AMEX": "US", "NYSEARCA": "US", "ARCA": "US",
+    "COMEX": "US", "CME": "US", "NYMEX": "US", "CBOT": "US", "SP": "US",
+    "OPRA": "US", "CBOE": "US", "OTC": "US", "US": "US",
+    "ICEUS": "US", "ICEEUR": "EU", "ICE": "GB", "LIFFE": "GB",
+    # 加拿大
+    "TSX": "CA", "TSXV": "CA", "CSE": "CA", "NEO": "CA", "CBOEFTSE": "CA",
+    # 欧洲
+    "LSE": "GB", "LSIN": "GB", "XETRA": "DE", "FRA": "DE", "XETR": "DE",
+    "SIX": "CH", "SWX": "CH", "EURONEXT": "EU", "BME": "ES", "MIL": "IT",
+    "BIT": "IT", "OSL": "NO", "STO": "SE", "CPH": "DK", "HEL": "FI",
+    "WSE": "PL", "BUD": "HU", "PSE": "CZ", "ATH": "GR", "IST": "TR", "DUB": "IE",
+    "VIE": "AT", "FWB": "DE", "BX": "BE", "OMXCOP": "DK", "OMXHEX": "FI",
+    "OMXSTO": "SE", "STOXX": "EU", "ICEENDEX": "NL", "CSELK": "LK",
+    "LME": "GB", "FTSE": "GB", "ICEUK": "GB", "EEX": "DE", "MATIF": "FR",
+    # 亚太
+    "TSE": "JP", "JPX": "JP", "HKEX": "HK", "SSE": "CN", "SZSE": "CN",
+    "KRX": "KR", "KOSDAQ": "KR", "KOSE": "KR", "TWSE": "TW", "TPEX": "TW",
+    "SGX": "SG", "ASX": "AU", "NZX": "NZ", "NSE": "IN", "BSE": "IN",
+    "IDX": "ID", "SET": "TH", "PSE": "PH", "HOSE": "VN", "HNX": "VN",
+    "KLSE": "MY", "MYX": "MY", "TOCOM": "JP", "JPXOSE": "JP", "SHFE": "CN",
+    "KSE": "KR", "RUS": "RU",
+    "DCE": "CN", "CZCE": "CN", "INE": "CN", "SGXQ": "SG", "MILSEDEX": "IT",
+    # 中东 / 非洲 / 南美
+    "TADAWUL": "SA", "DFM": "AE", "ADX": "AE", "TLV": "IL", "JSE": "ZA",
+    "EGX": "EG", "BMFBOVESPA": "BR", "BMV": "MX", "BVC": "CO", "BCBA": "AR",
+    "BCS": "CL",
+}
+
+
+def _exchange_country(related_symbols: list[dict]) -> Optional[str]:
+    """Infer a country from the exchange prefix of a related symbol."""
+    for sym in related_symbols or []:
+        if not isinstance(sym, dict):
+            continue
+        raw = str(sym.get("symbol") or "")
+        if ":" not in raw:
+            continue
+        prefix = raw.split(":", 1)[0].upper()
+        country = EXCHANGE_COUNTRY.get(prefix)
+        if country:
+            return country
+    return None
+
+
 def extract_sector_country_from_related_symbols(related_symbols: list[dict]) -> tuple[Optional[str], Optional[str]]:
     """
     从 relatedSymbols 里提取 sector 和 country。
@@ -91,6 +145,11 @@ def extract_sector_country_from_related_symbols(related_symbols: list[dict]) -> 
             sector = logoid.split("/", 1)[1]
         elif logoid.startswith("country/") and country is None:
             country = logoid.split("/", 1)[1]
+
+    # logoid 只覆盖约 1% 的新闻；交易所前缀约 70%。logoid 明确给出国家时
+    # 优先采用它，否则用交易所推断兜底。
+    if country is None:
+        country = _exchange_country(related_symbols)
 
     return sector, country
 

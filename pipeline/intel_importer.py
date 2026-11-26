@@ -39,61 +39,60 @@ _SCENARIO_FIELDS = {"label", "probability", "narrative", "trigger_conditions",
 _STATUSES = {"emerging", "developing", "resolving", "dormant"}
 _KINDS = {"trigger", "mechanism", "impact", "second_order"}
 
-# A condition must be checkable by looking at a number, a date or a published
-# decision. Vague mood words cannot be verified, so they are refused.
-_UNFALSIFIABLE = re.compile(
-    r"(情绪转好|情绪好转|信心恢复|氛围改善|市场情绪|sentiment (improves|turns)|"
-    r"mood (improves|brightens)|confidence returns)",
-    re.IGNORECASE,
-)
 # Observability check.
 #
-# A whitelist of verbs was tried first and rejected two perfectly verifiable
-# conditions in production ("公开宣布推迟或取消债券发行", "英国央行明确称…").
-# Enumerating every way an official can speak is a losing game, so the test is
-# inverted: a condition is acceptable when it is *anchored* — it names a number,
-# a date, a named institution/instrument, or an explicit public act — and is not
-# merely a mood statement. The unobservable blacklist stays strict.
-_ANCHOR_NUMBER = re.compile(r"\d")
-_ANCHOR_DATE = re.compile(r"(\d{4}-\d{2}-\d{2}|\d{1,2}\s*月|季度|月底|年末|周[一二三四五六日])")
-_ANCHOR_ACTOR = re.compile(
-    r"(央行|美联储|财政部|统计局|海关|证监会|银保监|交易所|政府|国会|议会|法院|"
-    r"标普|穆迪|惠誉|OPEC|IMF|WTO|USTR|BLS|BEA|Fed|ECB|BOJ|BOK|PBOC|"
-    r"FOMC|Eurostat|公司|集团|银行|官方|监管)",
+# History of this check (all four were real production rejections of perfectly
+# verifiable conditions):
+#   1. "公开宣布推迟或取消原定AI相关债券发行"
+#   2. "英国央行明确称AI融资未对主权债市场产生可观测外溢"
+#   3. "无任何书面贸易协议"
+#   4. "BOE后续金融稳定报告不再扩大AI融资风险表述"
+# Each was fixed by adding more verbs, and the next run found another blind spot.
+# Enumerating how an official might phrase a checkable fact is unwinnable, and a
+# wrongly rejected scenario costs a full re-run (~20k tokens).
+#
+# Final design: the model is instructed to write observable conditions; the code
+# enforces only what it can judge reliably —
+#   * the mood blacklist below (the actual thing we must not publish), and
+#   * a floor on vagueness: a very short condition with no concrete anchor
+#     (number, date, ticker, proper noun) is not reviewable by a human either.
+# Specific-but-unusual phrasing now passes, which is the safer failure mode:
+# a slightly loose condition is visible and correctable in review, while a
+# blanket rejection silently drops a valid scenario.
+_MOOD_BLACKLIST = re.compile(
+    r"(情绪转好|情绪好转|情绪改善|信心恢复|氛围改善|市场情绪|风险偏好回升|"
+    r"sentiment (improves|turns|brightens)|mood (improves|brightens)|"
+    r"confidence returns|risk appetite (improves|returns))",
     re.IGNORECASE,
 )
-_ANCHOR_ACT = re.compile(
-    r"(公布|发布|公告|宣布|声明|披露|确认|否认|称|表态|指出|警告|批准|否决|"
-    r"通过|签署|生效|撤销|推迟|取消|暂停|恢复|中断|停火|袭击|达成|上调|下调|"
-    r"维持|加息|降息|评级|观察|制裁|豁免|加征|实施|拍卖|招标|交割|到期|"
-    r"announce|declar|confirm|deny|state[sd]?|say[sd]?|warn|approve|reject|"
-    r"vote|sign|withdraw|delay|cancel|suspend|resume|halt|release|publish|"
-    r"upgrade|downgrade|impose|lift|hold|hike|cut)",
-    re.IGNORECASE,
+_CONCRETE_ANCHOR = re.compile(
+    r"(\d|[A-Z]{2,}[0-9!]?\b|央行|美联储|财政部|统计局|海关|交易所|国会|"
+    r"OPEC|IMF|WTO|Fed|ECB|BOJ|BOK|BOE|PBOC|FOMC|CPI|PCE|GDP|PMI|"
+    r"报告|决议|声明|公告|评级|协议|法案|听证|利率|税率|价格|油价|金价)",
 )
-# A negative existence claim ("no written trade agreement", "no downgrade") is
-# just as checkable as a positive one: you can look and see whether it exists.
-_ANCHOR_ABSENCE = re.compile(
-    r"(无|没有|未|不曾|尚未|不存在|缺少)\s*\S{0,12}?"
-    r"(协议|公告|声明|通知|评级|下调|上调|中断|袭击|推迟|取消|变更|调整|"
-    r"发行|拍卖|会议|决议|数据|报告|批准|豁免|制裁|停火|恢复)",
-    re.IGNORECASE,
-)
-_ANCHOR_MARKET = re.compile(
-    r"(收盘|盘中|收益率|库存|产量|出口|进口|订单|利润|营收|同比|环比|增速|"
-    r"股价|指数|汇率|利率|通胀|失业|就业|GDP|CPI|PCE|PMI|非农)",
+MIN_REVIEWABLE_CHARS = 4
+# Filler verbs of change ("gets better", "改善") describe a direction without
+# naming what to look at. Kept as a small blacklist rather than a whitelist so
+# specific phrasing of every other shape still passes.
+_VAGUE_CHANGE = re.compile(
+    r"(情况变|形势变|事情变|变得更好|变得更好|改善|好转|恶化|变好|变差|"
+    r"gets? better|turns? better|improves?$)",
     re.IGNORECASE,
 )
 
 
 def _is_observable(text: str) -> bool:
-    """Anchored to something a reader could go and check."""
-    body = str(text or "")
-    if _UNFALSIFIABLE.search(body):
+    """Reject mood statements and unanchored one-liners; accept the rest."""
+    body = str(text or "").strip()
+    if not body:
         return False
-    return bool(_ANCHOR_NUMBER.search(body) or _ANCHOR_DATE.search(body)
-                or _ANCHOR_ACTOR.search(body) or _ANCHOR_ACT.search(body)
-                or _ANCHOR_MARKET.search(body) or _ANCHOR_ABSENCE.search(body))
+    if _MOOD_BLACKLIST.search(body):
+        return False
+    if _VAGUE_CHANGE.search(body) and not _CONCRETE_ANCHOR.search(body):
+        return False
+    if len(body) < MIN_REVIEWABLE_CHARS and not _CONCRETE_ANCHOR.search(body):
+        return False
+    return True
 
 
 _PRESENT_TENSE = re.compile(r"(当前|目前|正在|眼下|此刻|\bcurrently\b|\bright now\b|\bis now\b)")
@@ -213,7 +212,7 @@ def validate_result(packet: dict, result: dict) -> dict:
                 for v in vals:
                     text = str(v or "").strip()
                     _require(bool(text), f"scenario[{si}].{field} has an empty entry")
-                    _require(not _UNFALSIFIABLE.search(text),
+                    _require(not _MOOD_BLACKLIST.search(text),
                              f"scenario[{si}].{field} is not observable: {text}")
                     _require(_is_observable(text),
                              f"scenario[{si}].{field} must state an observable condition: {text}")

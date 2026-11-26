@@ -527,7 +527,10 @@ class FetchGoogleFinanceTest(unittest.TestCase):
         from core import price_client
 
         today = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
-        html_body = "<html>price is 3,450.50 today</html>"
+        # v1.2.3+ only accepts the "$"-prefixed form: the loose bare-number
+        # patterns also match volume, change %, and P/E values, so a bare
+        # "3,450.50" is intentionally NOT trusted.
+        html_body = "<html>price is $3,450.50 today</html>"
 
         with patch.object(
             price_client.urllib.request, "urlopen",
@@ -535,6 +538,21 @@ class FetchGoogleFinanceTest(unittest.TestCase):
         ):
             result = price_client._fetch_google_finance("AAPL", today)
         self.assertEqual(result, 3450.50)
+
+    def test_bare_number_without_dollar_sign_is_rejected(self):
+        """A bare number must not be accepted as a price (noise hardening)."""
+        from datetime import datetime, timezone, timedelta
+        from core import price_client
+
+        today = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+        html_body = "<html>price is 3,450.50 today, volume 26,115,232</html>"
+
+        with patch.object(
+            price_client.urllib.request, "urlopen",
+            return_value=_make_urlopen_mock(html_body),
+        ):
+            result = price_client._fetch_google_finance("AAPL", today)
+        self.assertIsNone(result)
 
     def test_http_error_returns_none(self):
         from datetime import datetime, timezone, timedelta
@@ -583,6 +601,18 @@ class FetchGoogleFinanceTest(unittest.TestCase):
 class GetCloseFullFlowTest(unittest.TestCase):
     """End-to-end get_close with all fetchers mocked."""
 
+    @staticmethod
+    def _recent_date():
+        """A date inside get_close's 7-day current-price fallback window.
+
+        CoinGecko is current-spot only, so get_close skips it for anything
+        older than ``today - 7d``.  Hard-coded dates silently leave that
+        window as the calendar advances, so the fallback tests must stay
+        relative to today.
+        """
+        from datetime import datetime, timezone, timedelta
+        return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+
     def setUp(self):
         from core.price_client import clear_cache
         clear_cache()
@@ -618,7 +648,7 @@ class GetCloseFullFlowTest(unittest.TestCase):
         with patch.object(price_client, "_fetch_yfinance", return_value=None), \
              patch.object(price_client, "_fetch_binance", return_value=None), \
              patch.object(price_client, "_fetch_coingecko", return_value=65234.7):
-            result = price_client.get_close("BTC-USD", "2026-08-24")
+            result = price_client.get_close("BTC-USD", self._recent_date())
         self.assertEqual(result, 65234.7)
 
     def test_yfinance_fail_stooq_success(self):
@@ -691,7 +721,7 @@ class GetCloseFullFlowTest(unittest.TestCase):
              patch.object(price_client, "_fetch_coingecko", return_value=65000.0), \
              patch.object(price_client, "_fetch_frankfurter",
                          side_effect=AssertionError("frankfurter must not run for crypto")):
-            result = price_client.get_close("BTC-USD", "2026-08-24")
+            result = price_client.get_close("BTC-USD", self._recent_date())
         self.assertEqual(result, 65000.0)
 
     def test_unknown_ticker_no_google_finance_for_historical_date(self):

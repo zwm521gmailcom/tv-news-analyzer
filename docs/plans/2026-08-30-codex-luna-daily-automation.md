@@ -322,3 +322,12 @@ Expected: all pass. Verify `/api/ai/jobs/latest`, `/api/trade/status`, `/api/pre
 
 Confirm the automation is active, points at the correct local project, uses Luna High, and shows the next 04:05 Asia/Shanghai execution.
 
+## Implementation status (2026-08-30)
+
+- [x] Durable `ai_job_runs` ledger, immutable task packet and result protocol implemented.
+- [x] Transactional importer, risk/reference validation, idempotent daily CLI and receipt implemented.
+- [x] Website provider switch, job status/history/queue APIs and Codex-aware trade dashboard implemented.
+- [x] English/Chinese README, AGENTS guidance and the Codex runbook updated.
+- [x] Local `gpt-5.6-luna` / high-reasoning daily automation created and enabled for the `tv_news_analyzer` project.
+- [x] Real `prepare`, service restart, route/API checks and focused regression suite completed.
+- [ ] First scheduled task must produce and commit a real `result.json`; until then the supervised probe remains in `reasoning` and no synthetic business result is inserted.

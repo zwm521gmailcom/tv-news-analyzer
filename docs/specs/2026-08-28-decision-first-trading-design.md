@@ -27,17 +27,20 @@
 
 - 不删除既有决策、持仓或成交历史。
 - 每次平仓保留 `trade_history`，并在 `exit_reason` 中区分 `advisor_decision` 与硬风控原因。
+- 每次平仓在 `trade_positions.close_decision_id` 留存实际执行的平仓决策；硬风控或手工平仓允许为空，但必须通过 `exit_reason` 标明来源。
 - 每条持仓建议应用完成后，将 `trade_decisions.status` 标记为 `executed`，并写入 `executed_position_id`；未能应用的建议标记为 `skipped` 或 `failed`。
 - 同一决策重复重跑必须幂等，不得重复创建 position 或 history。
+- 同一 `position_id` 的持有建议只把最新一条作为当前判断；重启或重跑产生的旧建议保留审计，并标记为 `superseded`，不能重复计入当前持仓建议。
 - Advisor 的持有建议必须关联当前 `position_id`；仓位已关闭时不写入新的有效持有建议。
+- 调度器的每日运行门闩从 `system_state` 恢复，服务在 04:00 后重启不会重复生成当日洞察或 Advisor 决策。
 
 ### 展示
 
-交易页面继续显示当前持仓和历史记录，同时明确平仓原因：Advisor 决策平仓、止损、价格异常或账户熔断。历史 `holding_advice` 仍是决策审计记录，不作为待执行开仓订单。
+交易页面继续显示当前持仓和历史记录，同时明确平仓原因、平仓决策 ID 和执行状态：Advisor 决策平仓、止损、价格异常或账户熔断。历史 `holding_advice` 仍是决策审计记录，不作为待执行开仓订单。
 
 ## 测试策略
 
 - 单元测试覆盖：`hold` 不平仓、`close` 平对应仓位、缺失建议不平仓、Closer 不因 horizon 平仓、硬止损仍然平仓。
 - 编排测试覆盖：Advisor → Executor → 决策同步的顺序，以及重复运行不重复开/平仓。
 - 保留现有交易、回放和 API/UI 回归测试。
-- 完成后运行全量测试、Python/JavaScript 语法检查、服务健康检查和 `/trade` 页面验证。
+- 完成后运行全量测试、Python/JavaScript 语法检查、服务健康检查和 `/trade` 页面验证；页面应同时显示当前持仓数与最新有效持有建议数。

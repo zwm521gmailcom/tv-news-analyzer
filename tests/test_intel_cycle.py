@@ -177,5 +177,39 @@ class CycleTest(unittest.TestCase):
         self.assertTrue(prepared["task_path"].startswith(self.task_root))
 
 
+class EvidenceDedupeTest(unittest.TestCase):
+    """One full body per event; other reports keep their citation."""
+
+    def test_duplicate_bodies_collapse_but_ids_survive(self):
+        from pipeline.intel_cycle import _dedupe_evidence
+
+        rows = [
+            {"id": "a", "title": "Story", "story_body": "short"},
+            {"id": "b", "title": "Story", "story_body": "much longer body " * 40},
+            {"id": "c", "title": "Story", "story_body": "medium body"},
+        ]
+        events = [{"event_id": "e1", "member_ids": ["a", "b", "c"]}]
+        out = _dedupe_evidence(rows, events)
+        self.assertEqual({r["id"] for r in out}, {"a", "b", "c"})
+        bodies = {r["id"]: (r.get("story_body") or "") for r in out}
+        self.assertTrue(bodies["b"], "longest report keeps its body")
+        self.assertEqual(bodies["a"], "")
+        self.assertEqual(bodies["c"], "")
+
+    def test_single_member_event_keeps_body(self):
+        from pipeline.intel_cycle import _dedupe_evidence
+
+        rows = [{"id": "a", "title": "Story", "story_body": "only one"}]
+        out = _dedupe_evidence(rows, [{"event_id": "e1", "member_ids": ["a"]}])
+        self.assertEqual(out[0]["story_body"], "only one")
+
+    def test_unknown_member_ignored(self):
+        from pipeline.intel_cycle import _dedupe_evidence
+
+        out = _dedupe_evidence([{"id": "a", "story_body": "x"}],
+                               [{"event_id": "e1", "member_ids": ["a", "ghost"]}])
+        self.assertEqual([r["id"] for r in out], ["a"])
+
+
 if __name__ == "__main__":
     unittest.main()

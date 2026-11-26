@@ -109,5 +109,76 @@ class RawJsonFieldBackfillTest(unittest.TestCase):
                 os.remove(db_path)
 
 
+class ExchangeCountryInferenceTest(unittest.TestCase):
+    """country must be inferred from the exchange prefix, not only from logoid.
+
+    Only ~1% of TradingView items carry a ``country/`` logoid prefix, so
+    relying on it alone left the country column almost entirely empty (~1%
+    coverage). The exchange prefix (``NSE:``, ``KRX:``, ``HKEX:`` ...) is
+    present on ~70% of items and determines the sovereign market.
+    """
+
+    def test_exchange_prefix_infers_country(self):
+        from core.raw_json_fields import extract_sector_country_from_related_symbols
+
+        cases = {
+            "NSE:TCS": "IN",
+            "BSE:500325": "IN",
+            "KRX:005930": "KR",
+            "HKEX:0700": "HK",
+            "NASDAQ:AAPL": "US",
+            "NYSE:JPM": "US",
+            "ASX:BHP": "AU",
+            "TSE:7203": "JP",
+            "SZSE:000001": "CN",
+            "TADAWUL:2222": "SA",
+            "MYX:1155": "MY",
+            # 期货/商品交易所同样是主权市场
+            "ICEUS:CC": "US",
+            "TOCOM:JAU": "JP",
+            "MILSEDEX:I05811": "IT",
+            "SHFE:CU": "CN",
+            "LME:CAD": "GB",
+        }
+        for symbol, expected in cases.items():
+            with self.subTest(symbol=symbol):
+                _, country = extract_sector_country_from_related_symbols([{"symbol": symbol}])
+                self.assertEqual(country, expected)
+
+    def test_supranational_symbols_have_no_country(self):
+        """Crypto, indices and FX are not sovereign; they must stay empty."""
+        from core.raw_json_fields import extract_sector_country_from_related_symbols
+
+        for symbol in ("BINANCE:BTCUSDT", "BINANCE:ETHUSDT", "TVC:SPX",
+                       "TVC:DXY", "FX:EURUSD", "FX_IDC:USDCAD", "OANDA:XAUUSD"):
+            with self.subTest(symbol=symbol):
+                _, country = extract_sector_country_from_related_symbols([{"symbol": symbol}])
+                self.assertIsNone(country, f"{symbol} must not be assigned a country")
+
+    def test_logoid_country_takes_precedence_over_exchange(self):
+        from core.raw_json_fields import extract_sector_country_from_related_symbols
+
+        _, country = extract_sector_country_from_related_symbols(
+            [{"symbol": "NASDAQ:AAPL", "logoid": "country/CN"}]
+        )
+        self.assertEqual(country, "CN")
+
+    def test_exchange_fallback_when_logoid_has_no_country(self):
+        from core.raw_json_fields import extract_sector_country_from_related_symbols
+
+        _, country = extract_sector_country_from_related_symbols(
+            [{"symbol": "KRX:005930", "logoid": "samsung"}]
+        )
+        self.assertEqual(country, "KR")
+
+    def test_first_matching_symbol_wins(self):
+        from core.raw_json_fields import extract_sector_country_from_related_symbols
+
+        _, country = extract_sector_country_from_related_symbols(
+            [{"symbol": "TVC:SPX"}, {"symbol": "NASDAQ:AAPL"}]
+        )
+        self.assertEqual(country, "US")
+
+
 if __name__ == "__main__":
     unittest.main()

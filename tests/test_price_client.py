@@ -203,22 +203,32 @@ class YfinanceHistoricalIntegrityTest(unittest.TestCase):
     def test_weekend_date_uses_prior_trading_close_without_current_fallback(self):
         from core import price_client
         import pandas as pd
+        from datetime import datetime, timedelta, timezone
+
+        # _fetch_yfinance widens the request window only for a "recent"
+        # (<= 7 days) date, so every fixture date must be relative to today;
+        # hard-coded dates silently age out and start exercising the
+        # historical branch instead.
+        today = datetime.now(timezone(timedelta(hours=8))).date()
+        requested = today - timedelta(days=2)          # weekend / no bar
+        requested_str = requested.strftime("%Y-%m-%d")
+        prior = [requested - timedelta(days=2), requested - timedelta(days=1)]
 
         calls = []
 
         class FakeTicker:
             def history(self, **kwargs):
                 calls.append(kwargs)
-                if "period" in kwargs or kwargs.get("start") == "2026-08-23":
+                if "period" in kwargs or kwargs.get("start") == requested_str:
                     return SimpleNamespace(empty=True)
                 return pd.DataFrame(
                     {"Close": [101.0, 102.0]},
-                    index=pd.to_datetime(["2026-08-21", "2026-08-22"]),
+                    index=pd.to_datetime([d.strftime("%Y-%m-%d") for d in prior]),
                 )
 
         fake_yfinance = SimpleNamespace(Ticker=lambda ticker: FakeTicker())
         with patch.dict(sys.modules, {"yfinance": fake_yfinance}):
-            result = price_client._fetch_yfinance("000300.SS", "2026-08-23")
+            result = price_client._fetch_yfinance("000300.SS", requested_str)
 
         self.assertEqual(result, 102.0)
         self.assertEqual(len(calls), 1)

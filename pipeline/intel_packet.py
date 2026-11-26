@@ -15,6 +15,8 @@ import copy
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
+
+from pipeline.intel_events import truncate_body
 from typing import Any, Iterable
 
 BJT = timezone(timedelta(hours=8))
@@ -56,7 +58,10 @@ def format_news(news: Iterable[dict], cutoff: int) -> str:
         provider = str(row.get("provider") or "unknown")
         market = str(row.get("market") or "unknown")
         title = str(row.get("title") or "").strip()
-        body = str(row.get("story_body") or "").strip()
+        # A single wire report can run 4k+ characters. Past the lead, the extra
+        # prose repeats what other members of the same event already said, so it
+        # is capped here — this is the last place before the text reaches the model.
+        body = truncate_body(str(row.get("story_body") or "").strip())
         lines.append(
             f"- [{absolute} · {age_hours:.1f}小时前 · ts={published}] "
             f"[{provider}/{market}] [id={row.get('id')}] {title}"

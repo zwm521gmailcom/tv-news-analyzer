@@ -166,5 +166,39 @@ class SchemaContractTest(unittest.TestCase):
             jsonschema.validate({"protocol": "tv-news-intel-narrative/v1", "surprise": 1}, schema)
 
 
+class PromptBudgetTest(unittest.TestCase):
+    """Prompt size is a hard cost driver: measured 40k tokens for one run."""
+
+    def test_long_body_is_truncated_in_packet(self):
+        from pipeline.intel_packet import build_task_packet
+        from config import intel_weights
+
+        long_body = "HEAD " + ("x" * 8000) + " TAIL"
+        packet = build_task_packet(
+            run_id="r", business_date="2026-11-26", input_cutoff=1_795_600_000,
+            news=[{"id": "n1", "title": "T", "published": 1_795_600_000,
+                   "provider": "Reuters", "market": "index", "story_body": long_body}],
+            events=[_event()], thread_history=[],
+            data_gap={"has_news": True, "is_stale": False, "gap_hours": 0.0,
+                      "coverage_gaps": [], "newest_news_at": 1_795_600_000, "note": "ok"},
+        )
+        self.assertLess(len(packet["news_text"]), intel_weights.BODY_TRUNCATE_CHARS + 200)
+        self.assertIn("HEAD", packet["news_text"])
+        self.assertIn("TAIL", packet["news_text"])
+
+    def test_short_body_untouched(self):
+        from pipeline.intel_packet import build_task_packet
+
+        packet = build_task_packet(
+            run_id="r", business_date="2026-11-26", input_cutoff=1_795_600_000,
+            news=[{"id": "n1", "title": "T", "published": 1_795_600_000,
+                   "story_body": "short body here"}],
+            events=[_event()], thread_history=[],
+            data_gap={"has_news": True, "is_stale": False, "gap_hours": 0.0,
+                      "coverage_gaps": [], "newest_news_at": 1_795_600_000, "note": "ok"},
+        )
+        self.assertIn("short body here", packet["news_text"])
+
+
 if __name__ == "__main__":
     unittest.main()

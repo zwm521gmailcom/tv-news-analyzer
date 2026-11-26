@@ -636,13 +636,26 @@ def api_intel_review():
     """Outcome tallies plus the scenarios awaiting a verdict."""
     db = get_db()
     try:
+        # Only the CURRENT version of each thread counts. Every run appends a new
+        # scenario set for the same thread, so counting all rows would report 60
+        # open items where the reader actually faces 21 — and the superseded ones
+        # can no longer be acted on anyway (the thread has moved past them).
         counts = {r["outcome"]: r["n"] for r in db.execute(
-            "SELECT outcome, COUNT(*) n FROM intel_scenarios GROUP BY outcome")}
+            """SELECT s.outcome, COUNT(*) n
+               FROM intel_scenarios s
+               JOIN intel_threads t ON t.thread_id = s.thread_id
+               WHERE s.run_id = t.last_run_id
+               GROUP BY s.outcome""")}
+        superseded = db.execute(
+            """SELECT COUNT(*) FROM intel_scenarios s
+               JOIN intel_threads t ON t.thread_id = s.thread_id
+               WHERE s.run_id <> t.last_run_id""").fetchone()[0]
         due = [dict(r) for r in db.execute(
             """SELECT s.scenario_id, s.thread_id, s.label, s.probability, s.due_date,
                       s.outcome, s.trigger_conditions, s.falsifiers, t.title AS thread_title
-               FROM intel_scenarios s LEFT JOIN intel_threads t ON t.thread_id=s.thread_id
-               WHERE s.outcome IN ('pending','expired')
+               FROM intel_scenarios s
+               JOIN intel_threads t ON t.thread_id = s.thread_id
+               WHERE s.run_id = t.last_run_id AND s.outcome IN ('pending','expired')
                ORDER BY s.due_date LIMIT 100""")]
     finally:
         db.close()
@@ -654,7 +667,8 @@ def api_intel_review():
                 item[field] = []
     for key in ("pending", "confirmed", "refuted", "expired"):
         counts.setdefault(key, 0)
-    return jsonify({"ok": True, "counts": counts, "awaiting": due})
+    return jsonify({"ok": True, "counts": counts, "awaiting": due,
+                    "superseded": superseded})
 
 
 @app.route("/api/intel/auto_status")

@@ -5,6 +5,7 @@ import unittest
 import asyncio
 import json
 import shutil
+import time
 
 from db.database import init_db
 import web.server as web_server
@@ -12,6 +13,9 @@ import web.server as web_server
 
 class WebServerDetailApiTest(unittest.TestCase):
     def setUp(self):
+        # /api/news filters by wall-clock "hours", so the fixture must stay
+        # recent instead of using a frozen epoch that ages out of the window.
+        self.published_ts = int(time.time()) - 3600
         fd, self.db_path = tempfile.mkstemp(suffix=".db")
         os.close(fd)
         self._old_db_path = web_server._settings.DB_PATH
@@ -41,13 +45,13 @@ class WebServerDetailApiTest(unittest.TestCase):
                 "Sample summary",
                 2,
                 "sample-provider",
-                1777000000,
+                self.published_ts,
                 "[]",
                 "Sample body",
                 0,
                 "en",
                 "unknown",
-                1777000000,
+                self.published_ts,
                 '{"link":"https://example.com/article","storyPath":"/news/news-1/"}',
             ),
         )

@@ -193,5 +193,64 @@ class AdjudicationTest(unittest.TestCase):
         self.assertIn("pending", d["counts"])
 
 
+class SupersededScenarioTest(unittest.TestCase):
+    """Only the current version of each thread belongs in the review ledger."""
+
+    def setUp(self):
+        from config import settings
+        from db.database import init_db
+        import web.server as server
+
+        fd, self.db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        self._old = settings.DB_PATH
+        settings.DB_PATH = self.db_path
+        server._settings.DB_PATH = self.db_path
+        asyncio.run(init_db())
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """INSERT INTO intel_threads
+                   (thread_id, slug, title, status, first_run_id, last_run_id,
+                    created_at, updated_at, summary, mechanism)
+                   VALUES ('th_a','a','A','developing','r1','r2',?,?, 's','m')""",
+                (NOW, NOW))
+            for run, outcome in (("r1", "pending"), ("r2", "pending")):
+                conn.execute(
+                    """INSERT INTO intel_scenarios
+                       (thread_id, run_id, label, probability, narrative,
+                        trigger_conditions, falsifiers, due_date, outcome, created_at)
+                       VALUES ('th_a', ?, 'base', 1.0, 'n', ?, ?, '2026-12-15', ?, ?)""",
+                    (run, json.dumps(["CPI 低于 3%"]), json.dumps(["CPI 高于 3.5%"]),
+                     outcome, NOW))
+            conn.commit()
+        self.server = server
+        server.app.config["TESTING"] = True
+        self.client = server.app.test_client()
+
+    def tearDown(self):
+        from config import settings
+
+        settings.DB_PATH = self._old
+        self.server._settings.DB_PATH = self._old
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            try:
+                os.remove(self.db_path + suffix)
+            except FileNotFoundError:
+                pass
+
+    def test_old_run_excluded_from_awaiting(self):
+        d = self.client.get("/api/intel/review").get_json()
+        self.assertEqual(len(d["awaiting"]), 1)
+        self.assertEqual(d["awaiting"][0]["scenario_id"] is not None, True)
+
+    def test_superseded_count_reported(self):
+        d = self.client.get("/api/intel/review").get_json()
+        self.assertEqual(d["superseded"], 1)
+
+    def test_counts_only_current(self):
+        d = self.client.get("/api/intel/review").get_json()
+        self.assertEqual(d["counts"]["pending"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

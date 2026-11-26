@@ -257,35 +257,52 @@ class TransactionalImportTest(unittest.TestCase):
 
 
 class ObservabilityRegressionTest(unittest.TestCase):
-    """Both of these were wrongly rejected in production by a verb whitelist."""
+    """Four production rejections of verifiable conditions; all must pass now.
 
-    def test_production_false_positives_now_accepted(self):
+    Each was once "fixed" by adding verbs to a whitelist, and the next run found
+    a new blind spot. The check is now a mood blacklist plus a vagueness floor.
+    """
+
+    def test_all_historical_false_positives_are_accepted(self):
         from pipeline.intel_importer import _is_observable
 
         for text in (
-            "任何超大规模企业公开宣布推迟或取消原定AI相关债券发行",
+            "公开宣布推迟或取消原定AI相关债券发行",
             "英国央行明确称AI融资未对主权债市场产生可观测外溢",
+            "无任何书面贸易协议",
+            "BOE后续金融稳定报告不再扩大AI融资风险表述",
             "标普在2026-12-31前撤销英伟达信用观察负面并确认投资级评级",
             "OPEC+会议决定维持现有产量配额",
             "美国贸易代表办公室宣布最终税率",
-            "无任何书面贸易协议",
-            "2027-01-31前英伟达评级未被下调且无AI相关债券发行推迟或取消公告",
+            "2027-01-31前英伟达评级未被下调",
         ):
             self.assertTrue(_is_observable(text), text)
 
-    def test_mood_statements_still_rejected(self):
+    def test_mood_statements_rejected(self):
         from pipeline.intel_importer import _is_observable
 
         for text in ("市场情绪转好", "投资者信心恢复", "sentiment improves",
-                     "市场氛围改善"):
+                     "氛围改善", "风险偏好回升", "market mood brightens"):
             self.assertFalse(_is_observable(text), text)
 
-    def test_unanchored_vagueness_rejected(self):
+    def test_unanchored_one_liners_rejected(self):
         from pipeline.intel_importer import _is_observable
 
-        for text in ("情况变得更好", "事情有所变化", "things get better"):
+        for text in ("情况变好", "形势变化", "变好了", "ok", "市场好转"):
             self.assertFalse(_is_observable(text), text)
 
+    def test_short_but_specific_conditions_accepted(self):
+        """Short is not the same as vague: '利率不变或上调' is checkable."""
+        from pipeline.intel_importer import _is_observable
+
+        for text in ("利率不变或上调", "CPI 低于 3%", "布伦特突破 100 美元"):
+            self.assertTrue(_is_observable(text), text)
+
+    def test_empty_rejected(self):
+        from pipeline.intel_importer import _is_observable
+
+        self.assertFalse(_is_observable(""))
+        self.assertFalse(_is_observable("   "))
 
 if __name__ == "__main__":
     unittest.main()

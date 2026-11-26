@@ -95,6 +95,37 @@ def _thread_history(cutoff: int) -> list[dict]:
         conn.close()
 
 
+
+def _dedupe_evidence(rows: list[dict], selected: list[dict]) -> list[dict]:
+    """One full body per selected event.
+
+    An event may cite several reports of the same story (measured: 40 selected
+    events expanded to 67 rows). Their leads differ but the bodies largely
+    repeat, so sending all of them spends prompt tokens on duplicated text
+    without adding signal. Every cited id is still kept as metadata — only the
+    duplicated BODY is dropped: the longest report represents the event.
+    """
+    by_id = {str(r["id"]): r for r in rows}
+    evidence: list[dict] = []
+    seen: set[str] = set()
+    for event in selected:
+        members = [by_id[str(m)] for m in event.get("member_ids") or [] if str(m) in by_id]
+        if not members:
+            continue
+        representative = max(members, key=lambda r: len(str(r.get("story_body") or "")))
+        rep_id = str(representative["id"])
+        for row in members:
+            rid = str(row["id"])
+            if rid in seen:
+                continue
+            seen.add(rid)
+            if rid == rep_id:
+                evidence.append(row)
+            else:
+                # Keep the citation, drop the duplicated prose.
+                evidence.append({**row, "story_body": ""})
+    return evidence
+
 def prepare_run(*, business_date: str, input_cutoff: int) -> dict:
     """Build and persist the immutable task packet."""
     cutoff = int(input_cutoff)
@@ -111,8 +142,7 @@ def prepare_run(*, business_date: str, input_cutoff: int) -> dict:
     rows = _load_window(cutoff)
     events = build_events(rows)
     selected = select_evidence(events, top_n=EVIDENCE_LIMIT)
-    selected_members = {m for e in selected for m in e["member_ids"]}
-    evidence_rows = [r for r in rows if str(r["id"]) in selected_members]
+    evidence_rows = _dedupe_evidence(rows, selected)
     gap = detect_data_gap(rows, cutoff)
 
     packet = build_task_packet(
