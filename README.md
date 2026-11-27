@@ -155,6 +155,14 @@ attempted is not retried. Status is shown on `/system`.
 The inference key is read from `~/.dsh/.credentials.yaml` at call time and is
 never stored in this repository.
 
+**Topic classification (v1.4).** Only 40 events per cycle reach narrative reasoning —
+about 3% of a day that typically holds ~1,450. The classification layer closes that
+gap: deterministic rules label roughly 70% for free, a RAG step reuses historical
+labels for near-identical stories, and the LLM classifies the remainder with a
+one-line gist. Coverage reaches 99.9%. The resulting panorama is fed back into the
+reasoning prompt so it reasons over the whole day, not just the loudest headlines.
+
+
 ## Quick start
 
 ### 1. Initialize and install

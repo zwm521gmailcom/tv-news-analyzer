@@ -19,6 +19,9 @@
   const STATUS_LABEL = { emerging: '初现', developing: '发展中', resolving: '收敛中', dormant: '沉寂' };
   const KIND_LABEL = { trigger: '触发', mechanism: '机制', impact: '影响', second_order: '二阶' };
   const OUTCOME_LABEL = { pending: '待验证', confirmed: '已证实', refuted: '已推翻', expired: '已过期' };
+  const TOPIC_LABEL = { crypto: '加密', central_bank: '央行', commodity: '商品',
+    macro_policy: '宏观', geopolitics: '地缘', market_move: '行情',
+    regulatory: '监管', corporate: '公司', technology: '科技', other: '其他' };
 
   function fmtTime(ts) {
     if (!ts) return '';
@@ -131,6 +134,23 @@
       ? '<div class="notice">证据已陈旧：以下结论只作历史机制解释，不代表当前状态。</div>' : '';
   }
 
+  // 背景区：同期还有哪些事件。加载失败绝不能阻塞主视图。
+  async function loadBackground() {
+    const el = $('background-list');
+    if (!el) return;
+    try {
+      const r = await fetch('/api/intel/background?limit=24', { cache: 'no-store' });
+      if (!r.ok) return;
+      const d = await r.json();
+      if (!d.ok || !(d.events || []).length) { el.innerHTML = ''; return; }
+      el.innerHTML = d.events.map((e) => `
+        <div class="bg-item">
+          <span class="bg-topic">${escapeHtml(TOPIC_LABEL[e.topic] || e.topic)}</span>
+          <span class="bg-gist">${escapeHtml(e.gist || e.title || '')}</span>
+        </div>`).join('');
+    } catch (e) { /* supplementary panel; never block the main view */ }
+  }
+
   async function loadReview() {
     try {
       const r = await fetch('/api/intel/review', { cache: 'no-store' });
@@ -168,6 +188,6 @@
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => { bind(); load(); loadReview(); });
-  } else { bind(); load(); loadReview(); }
+    document.addEventListener('DOMContentLoaded', () => { bind(); load(); loadReview(); loadBackground(); });
+  } else { bind(); load(); loadReview(); loadBackground(); }
 })();

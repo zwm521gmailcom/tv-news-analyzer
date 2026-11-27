@@ -109,6 +109,14 @@ def run_once(*, business_date: Optional[str] = None,
         if not committed.get("ok"):
             raise RuntimeError(str(committed.get("error") or "commit_failed"))
 
+        stage = "snapshot"
+        try:
+            from pipeline.intel_panorama import write_daily_snapshot
+
+            write_daily_snapshot(day)
+        except Exception:
+            pass        # a missing snapshot must not fail the whole run
+
         stage = "sweep"
         swept = intel_cycle.sweep_expired_scenarios()
 

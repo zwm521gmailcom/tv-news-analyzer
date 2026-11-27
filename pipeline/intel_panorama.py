@@ -68,3 +68,54 @@ def render_panorama(panorama: Optional[dict], *, max_topics: int = 8) -> str:
             if gist:
                 lines.append(f"  - {gist}")
     return "\n".join(lines)
+
+# ── 话题日快照（T6）──────────────────────────────────────────────
+def write_daily_snapshot(day: str, *, created_at: Optional[int] = None) -> dict:
+    """Persist per-topic counts for one day. Idempotent via PRIMARY KEY."""
+    import sqlite3
+    import time as _time
+
+    from config import settings
+
+    conn = sqlite3.connect(settings.DB_PATH, timeout=15)
+    try:
+        conn.execute("PRAGMA busy_timeout = 15000")
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute(
+            "SELECT topic, COUNT(*) FROM intel_event_labels GROUP BY topic").fetchall()
+        now = int(created_at if created_at is not None else _time.time())
+        for topic, count in rows:
+            conn.execute(
+                """INSERT INTO intel_topic_daily (day, topic, event_count, created_at)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(day, topic) DO UPDATE SET
+                     event_count=excluded.event_count, created_at=excluded.created_at""",
+                (str(day), str(topic), int(count), now))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {"ok": True, "day": day, "topics": len(rows)}
+
+
+def load_topic_history(days: int = 7) -> list[dict]:
+    """Recent snapshots, newest day first."""
+    import sqlite3
+
+    from config import settings
+
+    conn = sqlite3.connect(settings.DB_PATH, timeout=15)
+    try:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """SELECT day, topic, event_count FROM intel_topic_daily
+               WHERE day IN (SELECT DISTINCT day FROM intel_topic_daily
+                             ORDER BY day DESC LIMIT ?)
+               ORDER BY day DESC, event_count DESC""", (max(1, int(days)),)).fetchall()
+        return [dict(r) for r in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()

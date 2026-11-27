@@ -163,6 +163,16 @@ CREATE INDEX IF NOT EXISTS idx_intel_labels_topic ON intel_event_labels(topic);
 CREATE INDEX IF NOT EXISTS idx_intel_labels_source ON intel_event_labels(source);
 
 
+-- 话题日快照：让「今天什么话题最多」可跨日比较
+CREATE TABLE IF NOT EXISTS intel_topic_daily (
+    day         TEXT NOT NULL,
+    topic       TEXT NOT NULL,
+    event_count INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, topic)
+);
+CREATE INDEX IF NOT EXISTS idx_topic_daily_day ON intel_topic_daily(day);
+
 -- ── 已下线模块的历史数据（v1.3）────────────────────────────
 -- 关系图 / 事件标注模块已移除：geo_events、event_summaries、event_relations、
 -- news_event_tags、region_narratives、hour_causal_narratives 不再由代码写入，

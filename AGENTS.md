@@ -4,10 +4,10 @@
 
 ## 1. 项目一句话
 
-实时抓取 TradingView 双语新闻，落 SQLite 库，提供 7 页 Web 看板（暗色 Kraken 风格）+ 终端 rich 输出。
+实时抓取 TradingView 双语新闻，落 SQLite 库，提供 8 页 Web 看板（暗色 Kraken 风格）+ 终端 rich 输出。
 
 v1.3 依次移除了交易、关系图、资产溢价、旧 AI 洞察四个模块。
-**v1.4 重建了情报板块**：`/intel` 叙事推演 + `/calendar` 重要事项时间表（见 §3.1）。
+**v1.4 重建了情报板块**：`/topics` 话题分类 + `/intel` 叙事推演 + `/calendar` 重要事项时间表（见 §3.1）。
 
 ## 2. Setup commands
 
@@ -35,8 +35,15 @@ Web 默认端口 **5888**。启动后访问 `http://localhost:5888/`。
 
 ### 3.1 情报板块（v1.4 新建）
 
-两个互补栏目：**`/intel` 叙事推演**（这件事意味着什么）+ **`/calendar` 重要事项时间表**
-（什么时候会发生、哪天揭晓）。推演给出分歧，日历给出揭晓时刻，两者双向关联。
+三个互补栏目：
+
+| 栏目 | 回答什么 | 覆盖 |
+|---|---|---|
+| **`/topics` 话题分类** | 今天都在发生什么 | **全部事件（99.9%）** |
+| **`/intel` 叙事推演** | 这件事意味着什么 | Top 40 深挖 |
+| **`/calendar` 时间表** | 什么时候发生、哪天揭晓 | 未来日程 |
+
+推演给出分歧，日历给出揭晓时刻，两者双向关联；话题分类提供全景背景。
 
 #### 三层架构
 
@@ -67,11 +74,16 @@ L3 展示层  web/intel.html · web/calendar.html
 | `config/macro_calendar.py` | 内置宏观日历（带 `as_of`，超期标 needs_review） |
 | `pipeline/intel_schedule.py` | 新闻抽取日程 + 双源合并 + 日历↔叙事关联 |
 | `schemas/intel_*.schema.json` | task / narrative 契约 |
+| `pipeline/intel_classify.py` | 分类：确定性规则 + 持久化 + 统一入口 |
+| `pipeline/intel_classify_llm.py` | LLM 批量分类 + gist 提炼 |
+| `pipeline/intel_retrieval.py` | RAG：标题相似度检索历史标签 |
+| `pipeline/intel_panorama.py` | 事件全景 + 话题日快照 |
 
-#### 数据表（5 张，全部 additive）
+#### 数据表（7 张，全部 additive）
 
 `intel_events`（L1，可重算）· `intel_threads` · `intel_links` · `intel_scenarios`
-（L2，append-only，历史靠 run_id 区分）· `intel_schedule`（双源日程）
+（L2，append-only，历史靠 run_id 区分）· `intel_schedule`（双源日程）·
+`intel_event_labels`（分类 + gist，含 title 快照）· `intel_topic_daily`（话题日快照）
 
 #### 运行
 
@@ -111,6 +123,34 @@ INTEL_AUTO_MINUTE=10
 - 错过的时间窗当天仍会补跑（20:00 重启不会跳过今天）
 - 状态见 `/system` 页面或 `GET /api/intel/auto_status`
 - 手工 `commit` 成功会自动清掉同一 run 的失败状态
+
+#### 事件分类层（v1.4 T1-T6）
+
+**解决的问题**：叙事推演只取 Top 40 事件，实测近 48h 有 **1,460 个事件**，
+**97% 从未被处理**。被忽略的不是噪声——加拿大非农、巴西关税回应、墨西哥央行
+都在里面，合起来才是市场全貌。
+
+**三层分类（`config/intel_classify.py` 系列）**
+
+| 层 | 文件 | 作用 | 实测 |
+|---|---|---|---|
+| 确定性 | `pipeline/intel_classify.py` | market/关键词/符号前缀 → topic | **覆盖 70%，零成本** |
+| RAG 缓存 | `pipeline/intel_retrieval.py` | 标题相似度复用历史标签 | 阈值 0.90，严格命中仅 4-5% |
+| LLM 兜底 | `pipeline/intel_classify_llm.py` | 剩余事件批量分类 + gist | 最终覆盖 **99.9%** |
+
+**RAG 的真实价值是一致性，不是省钱**：实测「美元下滑」vs「美元评论修正」
+相似度 0.75 却是不同事件，所以缓存阈值必须 ≥0.90。32% 的事件能带
+0.60-0.90 的邻域作为 few-shot 锚点，防止同类事件今天叫「央行」明天叫「宏观政策」。
+
+**标签必须自带标题**：`intel_events` 是 L1 纯计算、**不落库**，所以
+`intel_event_labels.title` 是唯一能回溯「这条标签对应哪件事」的地方。
+
+**分类结果进入推演**：prepare 时生成 `panorama`（主题分布 + 每类代表 gist），
+注入 prompt 的「事件全景」区。实测 +2,139 token（21,807 → 23,946），
+让推演看到整体格局而非只有头部。
+
+**gist 硬规则**：≤40 字 · 只写原文已有事实 · 数字保真 · 主体不清时留空 ·
+禁用「或将/有望」这类预测词（分类层不做预测）。
 
 #### 推理通道实测约束（勿改）
 
@@ -288,7 +328,7 @@ tv-news-analyzer/
 ├── db/                         # 数据库：models / database（init_db 幂等迁移） / repository
 ├── pipeline/                   # orchestrator / scheduler（新闻轮询）+ intel_*（情报）
 ├── display/console.py          # rich 终端输出
-├── web/                        # Flask API + 7 个页面（index/analytics/intel/calendar/system/backup/config_backfill）
+├── web/                        # Flask API + 8 个页面（index/analytics/topics/intel/calendar/system/backup/config_backfill）
 ├── schemas/                    # 情报 task / narrative JSON Schema
 ├── scripts/                    # 启动脚本 + 回填脚本
 ├── tests/                      # 单元测试
@@ -314,6 +354,9 @@ tv-news-analyzer/
 ### 6.1 情报板块
 
 ```bash
+# 话题分类（全部事件，不止 Top 40）
+curl -s http://localhost:5888/api/topics/summary | python3 -m json.tool
+curl -s 'http://localhost:5888/api/topics/events?topic=central_bank' | python3 -m json.tool
 # 叙事线（含因果链、证据、情景）
 curl -s http://localhost:5888/api/intel/threads | python3 -m json.tool
 # 重要事项时间表（内置日历 + 新闻抽取，双源合并）
