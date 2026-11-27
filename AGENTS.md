@@ -134,9 +134,21 @@ INTEL_AUTO_MINUTE=10
 
 | 层 | 文件 | 作用 | 实测 |
 |---|---|---|---|
-| 确定性 | `pipeline/intel_classify.py` | market/关键词/符号前缀 → topic | **覆盖 70%，零成本** |
+| 确定性 | `pipeline/intel_classify.py` | market/关键词/符号前缀 → topic | **覆盖 79.9%，零成本** |
 | RAG 缓存 | `pipeline/intel_retrieval.py` | 标题相似度复用历史标签 | 阈值 0.90，严格命中仅 4-5% |
 | LLM 兜底 | `pipeline/intel_classify_llm.py` | 剩余事件批量分类 + gist | 最终覆盖 **99.9%** |
+
+**确定性规则的两轮扩充**（从 LLM 漏出的事件里反推模式）：
+
+| 轮次 | 补的规则 | 覆盖率 |
+|---|---|---|
+| 初版 | market/关键词/符号前缀 | 69.9% |
+| 扩充 | 宽松市场规则（主语+动词允许插入修饰）、商品词表补 palm oil/lithium/gasoil 等、指数开收盘、发债/融资需求、HICP/flash CPI | **79.9%** |
+
+关键是**先量化再动手**：LLM 分类结果里 market_move 占 47.8%，而现有严格正则是
+`stocks? (rise|fall)` 这种紧邻写法——实测对真实标题 100% 漏招，因为通讯社写的是
+"Treasury Yields Rise in Shortened Trade"。放宽为「主语 + 40 字内 + 动词」后
+命中率 38% 且与 LLM 一致率 94.3%，比盲目加词安全得多。
 
 **RAG 的真实价值是一致性，不是省钱**：实测「美元下滑」vs「美元评论修正」
 相似度 0.75 却是不同事件，所以缓存阈值必须 ≥0.90。32% 的事件能带

@@ -43,7 +43,7 @@ _CENTRAL_BANK = re.compile(
 _MACRO = re.compile(
     r"(\bcpi\b|\bpce\b|\bgdp\b|\bpmi\b|\bppi\b|nonfarm|payrolls|unemployment|"
     r"jobless|durable goods|retail sales|trade balance|inflation|deflation|"
-    r"consumer confidence|housing starts|industrial production|"
+    r"consumer confidence|housing starts|industrial production|hicp|flash (cpi|pmi|gdp)|\brpi\b|"
     r"通胀|非农|失业|零售|贸易帐|工业产出|消费者信心)",
     re.IGNORECASE,
 )
@@ -51,7 +51,10 @@ _COMMODITY = re.compile(
     r"(\bcrude\b|\bbrent\b|\bwti\b|\bopec\b|natural gas|\bgold\b|\bsilver\b|\bcopper\b|"
     r"\balumin(i)?um\b|\bnickel\b|\bzinc\b|\bwheat\b|\bcorn\b|\bsoybean\b|\bcoffee\b|"
     r"\bsugar\b|\bcocoa\b|\bcattle\b|inventor(y|ies)|spr\b|barrel|"
-    r"原油|黄金|白银|铜|铝|镍|锌|小麦|玉米|大豆|库存|油价)",
+    r"palm oil|gasoil|\blng\b|lithium|\biron ore\b|\brubber\b|"
+    r"\bcotton\b|\bthermal coal\b|\bcobalt\b|\bmanganese\b|"
+    r"\bplatinum\b|\bpalladium\b|\buranium\b|\bdiesel\b|\bgasoline\b|"
+    r"原油|黄金|白银|铜|铝|镍|锌|小麦|玉米|大豆|库存|油价|棕榈油|铁矿石|锂|橡胶|棉花)",
     re.IGNORECASE,
 )
 _CRYPTO = re.compile(
@@ -84,6 +87,37 @@ _CORPORATE = re.compile(
     r"财报|营收|利润|并购|回购|上市)",
     re.IGNORECASE,
 )
+# Market-subject + movement verb, allowing a few words between them. Measured
+# in production: the strict pattern below missed 100% of sampled recaps because
+# wires write "Treasury Yields Rise in Shortened Trade", not "stocks rise".
+_MARKET_SUBJECT = (
+    r"(treasury yields?|bond yields?|yields?|stocks?|shares?|equities|"
+    r"index(es)?|markets?|futures|dollar|euro|yen|yuan|pound|"
+    r"currenc(y|ies)|bonds?)"
+)
+_MARKET_VERB = (
+    r"(rise|rises|rose|rising|fall|falls|fell|falling|gain|gains|climb|climbs|"
+    r"slip|slips|slid|surge|surges|drop|drops|tumble|tumbles|jump|jumps|"
+    r"advance|advances|decline|declines|higher|lower|muted|steady|flat|"
+    r"pause|pauses|rally|rallies|rebound|rebounds|retreat|retreats|"
+    r"weaken|strengthen|set for|stay)"
+)
+_MARKET_LOOSE = re.compile(
+    _MARKET_SUBJECT + r"\b[^.]{0,40}?\b" + _MARKET_VERB, re.IGNORECASE)
+
+# "Shenzhen Composite Index Opens 0.4% Higher at ..." — the verb sits between
+# the noun and the move, so the subject+verb rule above misses it entirely.
+_INDEX_SESSION = re.compile(
+    r"(index|composite|benchmark|average)\w*\s+"
+    r"(opens?|closes?|ends?|finishes?|settles?)\s+", re.IGNORECASE)
+
+# Debt issuance / borrowing plans are funding-market events; they are macro
+# colour rather than a company story.
+_FUNDING = re.compile(
+    r"(debt supply|borrowing (need|plan|programme|program)|bond switch|"
+    r"debt switch|bond issuance|debt issuance|syndication|"
+    r"发债|举债|融资需求)", re.IGNORECASE)
+
 _MARKET_MOVE = re.compile(
     r"(stocks? (rise|fall|climb|slip|sink|jump|tumble|rally)|"
     r"(index|benchmark)s? (rise|fall|gain|lose)|"
@@ -178,8 +212,11 @@ def classify_topic_deterministic(event: dict) -> Optional[str]:
         return "corporate"
     if _TECHNOLOGY.search(title) and not _MARKET_MOVE.search(title):
         return "technology"
-    if _MARKET_MOVE.search(title):
+    if (_MARKET_MOVE.search(title) or _MARKET_LOOSE.search(title)
+            or _INDEX_SESSION.search(title)):
         return "market_move"
+    if _FUNDING.search(title):
+        return "macro_policy"
 
     # Fall back to the declared market only when it maps cleanly.
     for market in markets:

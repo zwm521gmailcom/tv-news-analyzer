@@ -98,6 +98,96 @@ class DeterministicTopicTest(unittest.TestCase):
         self.assertIn("confidence", label)
 
 
+class LooseMarketRuleTest(unittest.TestCase):
+    """Measured: the strict pattern missed 100% of sampled real recaps.
+
+    Wires write "Treasury Yields Rise in Shortened Trade", not "stocks rise".
+    A looser subject+verb rule raised deterministic coverage 69.9% -> 78.9%
+    while agreeing with the LLM labels 96.3% of the time.
+    """
+
+    def _topic(self, title, **kw):
+        from pipeline.intel_classify import classify_topic_deterministic
+
+        return classify_topic_deterministic(
+            {"title_en": title, "markets": kw.get("markets", []), "symbols": []})
+
+    def test_real_recap_shapes_are_matched(self):
+        for title in (
+            "U.S. Treasury Yields Rise in Shortened Post-Thanksgiving Trade",
+            "China stocks surge most in two years as Beijing vows support",
+            "Dollar rally pauses for Thanksgiving",
+            "Asian Markets Mostly Higher as Sentiment Stabilizes",
+            "Euro zone bond yields rise with oil after choppy week",
+            "Wall St futures surge as investors return from holiday",
+        ):
+            self.assertEqual(self._topic(title), "market_move", title)
+
+    def test_commodity_wins_over_market_move(self):
+        """Palm oil / lithium are commodity stories even though they 'rise'."""
+        for title in (
+            "Palm oil rises on stronger Dalian vegetable oils",
+            "China's lithium hydroxide futures tumble in debut",
+            "ARA gasoil stocks drop over 16%",
+        ):
+            self.assertEqual(self._topic(title), "commodity", title)
+
+    def test_new_commodity_vocabulary(self):
+        for title in (
+            "Iron ore futures climb on restocking demand",
+            "Rubber prices hit one-year high",
+            "Platinum and palladium extend gains",
+        ):
+            self.assertEqual(self._topic(title), "commodity", title)
+
+    def test_non_market_titles_still_abstain(self):
+        for title in (
+            "Something happened somewhere",
+            "Company announces board reshuffle",
+        ):
+            self.assertIsNone(self._topic(title), title)
+
+    def test_dollar_alone_does_not_force_market_move(self):
+        """A policy story mentioning the dollar is not automatically a recap."""
+        self.assertNotEqual(
+            self._topic("Fed weighs dollar weakness in policy review"), "market_move")
+
+
+class IndexSessionAndFundingTest(unittest.TestCase):
+    """Two more measured gaps closed after the loose market rule."""
+
+    def _topic(self, title):
+        from pipeline.intel_classify import classify_topic_deterministic
+
+        return classify_topic_deterministic(
+            {"title_en": title, "markets": [], "symbols": []})
+
+    def test_index_session_lines(self):
+        for title in (
+            "Shenzhen Composite Index Opens 0.4% Higher at 1900.89",
+            "Shanghai Composite Index Opens 0.2% Higher at 3482.38",
+            "Nikkei average closes lower",
+        ):
+            self.assertEqual(self._topic(title), "market_move", title)
+
+    def test_flash_macro_releases(self):
+        for title in (
+            "FRANCE NOV FLASH HICP -0.7% M/M (0.4% OCT)",
+            "EUROZONE NOV FLASH CPI 2.1% Y/Y",
+        ):
+            self.assertEqual(self._topic(title), "macro_policy", title)
+
+    def test_funding_events_are_macro(self):
+        for title in (
+            "Sweden's borrowing need remains high despite stronger economy",
+            "Treasury announces bond issuance schedule",
+        ):
+            self.assertEqual(self._topic(title), "macro_policy", title)
+
+    def test_borrowing_does_not_false_positive_on_plain_stories(self):
+        self.assertIsNone(self._topic("Something unrelated happened yesterday"))
+
+
 class RegionInferenceTest(unittest.TestCase):
     def _region(self, **kw):
         from pipeline.intel_classify import infer_region

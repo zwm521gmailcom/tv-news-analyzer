@@ -65,6 +65,10 @@ class ExtractionValidationTest(unittest.TestCase):
     def _rows(self):
         return [_news("n1", "比特币期权将于本周五到期交割", THU)]
 
+    # Pin "today" for validation so the test does not rot: once the real date
+    # passes 2026-11-26, a Friday event would be rejected as already past.
+    TODAY = date(2026, 11, 26)
+
     def _payload(self, **over):
         item = {
             "title": "比特币期权到期交割",
@@ -82,7 +86,7 @@ class ExtractionValidationTest(unittest.TestCase):
     def test_valid_extraction_accepted(self):
         from pipeline.intel_schedule import validate_extracted
 
-        out = validate_extracted(self._payload(), self._rows())
+        out = validate_extracted(self._payload(), self._rows(), today=self.TODAY)
         self.assertEqual(len(out), 1)
         self.assertEqual(out[0]["origin"], "news_extracted")
         self.assertEqual(out[0]["date"], "2026-11-27")
@@ -90,19 +94,19 @@ class ExtractionValidationTest(unittest.TestCase):
     def test_unknown_source_id_rejected(self):
         from pipeline.intel_schedule import validate_extracted
 
-        self.assertEqual(validate_extracted(self._payload(source_news_id="ghost"), self._rows()), [])
+        self.assertEqual(validate_extracted(self._payload(source_news_id="ghost"), self._rows(), today=self.TODAY), [])
 
     def test_bad_date_rejected(self):
         from pipeline.intel_schedule import validate_extracted
 
-        self.assertEqual(validate_extracted(self._payload(scheduled_date="2026-13-45"), self._rows()), [])
+        self.assertEqual(validate_extracted(self._payload(scheduled_date="2026-13-45"), self._rows(), today=self.TODAY), [])
 
     def test_missing_date_rejected(self):
         from pipeline.intel_schedule import validate_extracted
 
         p = self._payload()
         del p["events"][0]["scheduled_date"]
-        self.assertEqual(validate_extracted(p, self._rows()), [])
+        self.assertEqual(validate_extracted(p, self._rows(), today=self.TODAY), [])
 
     def test_past_event_rejected(self):
         """A schedule board shows what is coming, not what already happened."""
@@ -115,20 +119,20 @@ class ExtractionValidationTest(unittest.TestCase):
     def test_invalid_precision_normalised_to_approx(self):
         from pipeline.intel_schedule import validate_extracted
 
-        out = validate_extracted(self._payload(time_precision="whenever"), self._rows())
+        out = validate_extracted(self._payload(time_precision="whenever"), self._rows(), today=self.TODAY)
         self.assertEqual(out[0]["time_precision"], "approx")
 
     def test_invalid_category_defaults(self):
         from pipeline.intel_schedule import validate_extracted
 
-        out = validate_extracted(self._payload(category="nonsense"), self._rows())
+        out = validate_extracted(self._payload(category="nonsense"), self._rows(), today=self.TODAY)
         self.assertEqual(out[0]["category"], "market_ops")
 
     def test_empty_payload_is_safe(self):
         from pipeline.intel_schedule import validate_extracted
 
-        self.assertEqual(validate_extracted({}, self._rows()), [])
-        self.assertEqual(validate_extracted({"events": []}, self._rows()), [])
+        self.assertEqual(validate_extracted({}, self._rows(), today=self.TODAY), [])
+        self.assertEqual(validate_extracted({"events": []}, self._rows(), today=self.TODAY), [])
 
 
 class MergeTest(unittest.TestCase):
