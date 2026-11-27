@@ -28,6 +28,7 @@ from core import qianwen_client
 from pipeline.intel_events import build_events, detect_data_gap, select_evidence
 from pipeline.intel_importer import IntelValidationError, import_narrative
 from pipeline.intel_packet import build_task_packet
+from pipeline.intel_panorama import build_panorama, render_panorama
 
 JOB_TYPE = "intel_narrative"
 NEWS_WINDOW_HOURS = 48
@@ -145,10 +146,19 @@ def prepare_run(*, business_date: str, input_cutoff: int) -> dict:
     evidence_rows = _dedupe_evidence(rows, selected)
     gap = detect_data_gap(rows, cutoff)
 
+    # Panorama: what the whole day looks like, not just the selected head.
+    try:
+        from pipeline.intel_classify import load_labels
+
+        window_labels = load_labels([str(e["event_id"]) for e in events])
+        panorama = build_panorama(window_labels.values())
+    except Exception:
+        panorama = None
+
     packet = build_task_packet(
         run_id=run_id, business_date=business_date, input_cutoff=cutoff,
         news=evidence_rows, events=selected, thread_history=_thread_history(cutoff),
-        data_gap=gap,
+        data_gap=gap, panorama=panorama,
         model=getattr(settings, "INTEL_MODEL", "deepseek-v4.1-flash-1017"),
         reasoning_effort=getattr(settings, "INTEL_REASONING_EFFORT", "high"),
     )
@@ -196,6 +206,12 @@ def _build_prompt(packet: dict) -> str:
     if packet.get("thread_history"):
         parts.append("\n## 既有叙事线（按新闻时间排序，可延续或更新）\n")
         parts.append(json.dumps(packet["thread_history"], ensure_ascii=False, separators=(",", ":")))
+    panorama_text = render_panorama(packet.get("panorama"))
+    if panorama_text:
+        parts.append("\n## 事件全景（全部已分类事件的主题分布，用来看整体格局）\n")
+        parts.append(panorama_text)
+        parts.append("\n## 重点事件（已按重要度排序，仅头部）\n")
+
     parts.append("\n## 事件（已按重要度排序）\n")
     # Only the fields the model reasons over. Full member lists and every
     # sub-score inflated the prompt to ~50k tokens without adding signal.

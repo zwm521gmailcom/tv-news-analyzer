@@ -75,6 +75,7 @@ def build_task_packet(*, run_id: str, business_date: str, input_cutoff: int,
                       events: list[dict] | None = None,
                       thread_history: list[dict] | None = None,
                       data_gap: dict | None = None,
+                      panorama: Optional[dict] = None,
                       model: str = "deepseek-v4.1-flash-1017",
                       reasoning_effort: str = "high",
                       schema_version: str = SCHEMA_VERSION,
@@ -113,5 +114,7 @@ def build_task_packet(*, run_id: str, business_date: str, input_cutoff: int,
         "thread_history": clean_threads,
         "data_gap": gap,
     }
+    if panorama:
+        packet["panorama"] = _json_safe(copy.deepcopy(panorama))
     packet["input_hash"] = hashlib.sha256(_canonical(packet).encode("utf-8")).hexdigest()
     return packet
