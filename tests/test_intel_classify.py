@@ -62,6 +62,8 @@ class DeterministicTopicTest(unittest.TestCase):
         for title in ("Fed holds rates steady",
                       "ECB keeps policy rate unchanged",
                       "BoJ raises interest rate to 0.5%",
+                      "Bank of Korea may hold rates",
+                      "Bank of England warns on AI financing",
                       "美联储维持利率不变"):
             self.assertEqual(self._topic(title=title), "central_bank", title)
 
@@ -262,6 +264,54 @@ class SummaryTest(unittest.TestCase):
         from pipeline.intel_classify import topic_summary
 
         self.assertEqual(topic_summary({}), [])
+
+
+class ClassifyAllTest(unittest.TestCase):
+    def setUp(self):
+        import asyncio
+        import tempfile
+
+        from config import settings
+        from db.database import init_db
+
+        fd, self.db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        self._old = settings.DB_PATH
+        settings.DB_PATH = self.db_path
+        asyncio.run(init_db())
+
+    def tearDown(self):
+        from config import settings
+
+        settings.DB_PATH = self._old
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            try:
+                os.remove(self.db_path + suffix)
+            except FileNotFoundError:
+                pass
+
+    def test_deterministic_first_then_persisted(self):
+        from pipeline.intel_classify import classify_all, load_labels
+
+        events = [{"event_id": "e1", "title_en": "Bitcoin slides", "markets": ["crypto"],
+                   "symbols": []}]
+        out = classify_all(events, use_llm=False)
+        self.assertIn("e1", out)
+        self.assertEqual(load_labels(["e1"])["e1"]["topic"], "crypto")
+
+    def test_second_run_skips_known_events(self):
+        from pipeline.intel_classify import classify_all
+
+        events = [{"event_id": "e1", "title_en": "Bitcoin slides",
+                   "markets": ["crypto"], "symbols": []}]
+        classify_all(events, use_llm=False)
+        second = classify_all(events, use_llm=False)
+        self.assertEqual(second, {}, "known events must not be re-classified")
+
+    def test_no_events_is_safe(self):
+        from pipeline.intel_classify import classify_all
+
+        self.assertEqual(classify_all([], use_llm=False), {})
 
 
 if __name__ == "__main__":

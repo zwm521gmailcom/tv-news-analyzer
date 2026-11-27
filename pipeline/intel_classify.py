@@ -36,6 +36,7 @@ REGIONS = ("US", "CN", "EU", "JP", "GLOBAL", "OTHER")
 _CENTRAL_BANK = re.compile(
     r"(\bfed\b|\bfomc\b|\becb\b|\bboj\b|\bbok\b|\bboe\b|\brba\b|\brbnz\b|"
     r"\bpboc\b|\bsnb\b|central bank|policy rate|interest rate|rate (hike|cut|decision)|"
+    r"bank of (korea|japan|england|canada|mexico|brazil|india|russia|turkey|israel)|"
     r"美联储|央行|欧央行|日本央行|韩国央行|利率决议|加息|降息)",
     re.IGNORECASE,
 )
@@ -325,3 +326,34 @@ def topic_summary(labels: dict[str, dict]) -> list[dict]:
     total = sum(counts.values()) or 1
     return [{"topic": t, "count": n, "share": round(n / total, 4)}
             for t, n in sorted(counts.items(), key=lambda kv: -kv[1])]
+
+
+# ── 统一入口（T2）──────────────────────────────────────────────
+def classify_all(events: Iterable[dict], *, run_id: str = "",
+                 use_llm: bool = True, batch_size: int = 80) -> dict[str, dict]:
+    """Deterministic first, LLM for the remainder, existing labels reused.
+
+    Idempotent by construction: an event already in `intel_event_labels` is never
+    classified again, so repeated runs only pay for genuinely new events.
+    """
+    events = [e for e in (events or []) if e.get("event_id")]
+    ids = [str(e["event_id"]) for e in events]
+
+    existing = load_labels(ids)
+    deterministic = classify_batch_deterministic(
+        [e for e in events if str(e["event_id"]) not in existing])
+
+    produced: dict[str, dict] = dict(deterministic)
+    if use_llm:
+        pending = [e for e in events
+                   if str(e["event_id"]) not in existing
+                   and str(e["event_id"]) not in produced]
+        if pending:
+            from pipeline.intel_classify_llm import classify_with_llm
+
+            produced.update(classify_with_llm(
+                pending, existing=existing, batch_size=batch_size, run_id=run_id))
+
+    if produced:
+        save_labels(produced, run_id=run_id)
+    return produced
