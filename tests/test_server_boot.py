@@ -32,7 +32,7 @@ class ServerBootContractTest(unittest.TestCase):
         import web.server as server
 
         client = server.app.test_client()
-        for path in ("/", "/analytics", "/intel", "/calendar", "/system", "/backup", "/config/backfill"):
+        for path in ("/", "/analytics", "/topics", "/intel", "/calendar", "/system", "/backup", "/config/backfill"):
             with self.subTest(path=path):
                 self.assertEqual(client.get(path).status_code, 200, path)
 

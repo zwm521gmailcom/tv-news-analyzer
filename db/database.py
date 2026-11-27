@@ -145,6 +145,8 @@ CREATE INDEX IF NOT EXISTS idx_intel_scenarios_due ON intel_scenarios(outcome, d
 -- 生命周期与成本都不同。
 CREATE TABLE IF NOT EXISTS intel_event_labels (
     event_id   TEXT PRIMARY KEY,
+    title      TEXT NOT NULL DEFAULT '',   -- 事件标题快照：intel_events 不落库，
+                                           -- 没有它就无从回溯这条标签对应哪件事
     topic      TEXT NOT NULL,
     region     TEXT,
     nature     TEXT NOT NULL DEFAULT 'fact',
@@ -182,6 +184,7 @@ _MIGRATIONS = [
     ("corp_activity","ALTER TABLE raw_news ADD COLUMN corp_activity TEXT"),
     ("country",     "ALTER TABLE raw_news ADD COLUMN country TEXT"),
     ("run_id", "ALTER TABLE strategy_adjustments ADD COLUMN run_id TEXT"),
+    ("title", "ALTER TABLE intel_event_labels ADD COLUMN title TEXT NOT NULL DEFAULT ''"),
 ]
 
 
@@ -190,7 +193,7 @@ async def _run_migrations(db: aiosqlite.Connection):
     existing_by_table = {}
     for table in (
         "raw_news", "trade_decisions", "trade_positions",
-        "trade_history", "strategy_adjustments",
+        "trade_history", "strategy_adjustments", "intel_event_labels",
     ):
         cur = await db.execute(f"PRAGMA table_info({table})")
         existing_by_table[table] = {row[1] async for row in cur}

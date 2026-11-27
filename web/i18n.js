@@ -4,7 +4,7 @@
 (function () {
   const DICT = {
     'zh-Hans': {
-      nav:    { home: '看板', analytics: '分析', intel: '情报', calendar: '时间表', system: '系统', backup: '备份' },
+      nav:    { home: '看板', analytics: '分析', topics: '话题', intel: '情报', calendar: '时间表', system: '系统', backup: '备份' },
       live:   'LIVE',
       refresh: '↻ 刷新',
       refresh_mode: { auto: '自动', manual: '手动', switch_to: '切换为', mode_label: '刷新模式' },
@@ -121,7 +121,7 @@
       },
     },
     'en': {
-      nav:    { home: 'Dashboard', analytics: 'Analytics', intel: 'Intelligence', calendar: 'Calendar', system: 'System', backup: 'Backup' },
+      nav:    { home: 'Dashboard', analytics: 'Analytics', topics: 'Topics', intel: 'Intelligence', calendar: 'Calendar', system: 'System', backup: 'Backup' },
       live:   'LIVE',
       refresh: '↻ Refresh',
       refresh_mode: { auto: 'Auto', manual: 'Manual', switch_to: 'Switch to', mode_label: 'Refresh mode' },

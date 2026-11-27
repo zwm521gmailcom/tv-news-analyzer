@@ -698,6 +698,80 @@ def api_intel_auto_status():
     })
 
 
+# ── 话题分类 API（v1.4 T4，只读）─────────────────────────────────
+@app.route("/api/topics/summary")
+def api_topics_summary():
+    """话题分布：让 97% 原先被忽略的事件可见。"""
+    try:
+        hours = max(1, min(int(request.args.get("hours", 48)), 24 * 90))
+    except (TypeError, ValueError):
+        hours = 48
+    since = int(time.time()) - hours * 3600
+
+    db = get_db()
+    try:
+        # Count labels produced in the window; fall back to all labels when the
+        # window is empty so a quiet period still shows the distribution.
+        rows = [dict(r) for r in db.execute(
+            """SELECT l.topic, COUNT(*) n
+               FROM intel_event_labels l
+               WHERE l.created_at >= ?
+               GROUP BY l.topic ORDER BY n DESC""", (since,))]
+        if not rows:
+            rows = [dict(r) for r in db.execute(
+                """SELECT topic, COUNT(*) n
+                   FROM intel_event_labels GROUP BY topic ORDER BY n DESC""")]
+    finally:
+        db.close()
+
+    total = sum(r["n"] for r in rows)
+    topics = [{"topic": r["topic"], "count": r["n"],
+               "share": round(r["n"] / total, 4) if total else 0.0} for r in rows]
+    return jsonify({"ok": True, "hours": hours, "total": total, "topics": topics})
+
+
+@app.route("/api/topics/events")
+def api_topics_events():
+    """按话题浏览事件。gist 为空时退回标题，保证每条都可读。"""
+    topic = (request.args.get("topic") or "").strip()
+    try:
+        limit = max(1, min(int(request.args.get("limit", 200)), 1000))
+    except (TypeError, ValueError):
+        limit = 200
+
+    where, params = "", ()
+    if topic:
+        where, params = "WHERE topic = ?", (topic,)
+    db = get_db()
+    try:
+        rows = [dict(r) for r in db.execute(
+            f"""SELECT event_id, title, topic, region, nature, gist, confidence,
+                       source, created_at
+                FROM intel_event_labels {where}
+                ORDER BY created_at DESC, event_id LIMIT ?""", params + (limit,))]
+        # `title` is stored on the label itself: intel_events is a pure L1
+        # computation and is not persisted, so the label is the only place the
+        # event title survives. Fall back to raw_news for older rows.
+        missing = [r["event_id"] for r in rows if not r.get("title")]
+        if missing:
+            title_map: dict[str, str] = {}
+            for start in range(0, len(missing), 400):
+                chunk = missing[start:start + 400]
+                marks = ",".join("?" for _ in chunk)
+                for t in db.execute(
+                        f"SELECT id, title FROM raw_news WHERE id IN ({marks})", chunk):
+                    title_map[str(t["id"])] = t["title"]
+            for r in rows:
+                if not r.get("title"):
+                    r["title"] = title_map.get(str(r["event_id"]), "")
+        for r in rows:
+            r.setdefault("title", "")
+    finally:
+        db.close()
+
+    return jsonify({"ok": True, "topic": topic, "count": len(rows), "events": rows})
+
+
 # ── Pages ─────────────────────────────────────────────────
 
 @app.route("/")
@@ -707,6 +781,10 @@ def index():
 @app.route("/analytics")
 def analytics():
     return send_from_directory(WEB_DIR, "analytics.html")
+
+@app.route("/topics")
+def topics_page():
+    return send_from_directory(WEB_DIR, "topics.html")
 
 @app.route("/intel")
 def intel_page():

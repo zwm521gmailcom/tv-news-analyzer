@@ -227,6 +227,7 @@ def classify_deterministic(event: dict) -> dict:
         confidence = 0.4
     return {
         "event_id": str(event.get("event_id") or ""),
+        "title": _title_of(event)[:200],
         "topic": topic or "",
         "region": region,
         "nature": nature,
@@ -267,16 +268,18 @@ def save_labels(labels: dict[str, dict], *, run_id: str = "") -> int:
         for event_id, label in labels.items():
             conn.execute(
                 """INSERT INTO intel_event_labels
-                   (event_id, topic, region, nature, gist, confidence, source,
+                   (event_id, title, topic, region, nature, gist, confidence, source,
                     model, run_id, reuse_of, similarity, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(event_id) DO UPDATE SET
+                     title=excluded.title,
                      topic=excluded.topic, region=excluded.region,
                      nature=excluded.nature, gist=excluded.gist,
                      confidence=excluded.confidence, source=excluded.source,
                      model=excluded.model, run_id=excluded.run_id,
                      reuse_of=excluded.reuse_of, similarity=excluded.similarity""",
-                (event_id, label.get("topic") or "other", label.get("region"),
+                (event_id, label.get("title") or "", label.get("topic") or "other",
+                 label.get("region"),
                  label.get("nature") or "fact", label.get("gist") or "",
                  float(label.get("confidence") or 0.0),
                  label.get("source") or "deterministic",

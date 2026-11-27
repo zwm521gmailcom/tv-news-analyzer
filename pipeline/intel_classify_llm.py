@@ -82,6 +82,7 @@ def parse_labels(payload: object, *, known_ids: set[str]) -> dict[str, dict]:
 
         out[event_id] = {
             "event_id": event_id,
+            "title": str(item.get("title") or "")[:200],
             "topic": topic,
             "region": region,
             "nature": nature,
@@ -149,9 +150,14 @@ def classify_with_llm(events: Iterable[dict], *,
                 continue
 
         parsed = parse_labels(payload, known_ids=pending_ids)
+        # The model only sees ids; attach the real title from the batch we sent.
+        batch_titles = {str(e.get("event_id")): str(e.get("title_en") or e.get("title_zh") or "")
+                        for e in batch}
         for label in parsed.values():
             label["model"] = reply.get("model")
             label["run_id"] = run_id or None
+            if not label.get("title"):
+                label["title"] = batch_titles.get(label["event_id"], "")[:200]
         produced.update(parsed)
 
     return produced

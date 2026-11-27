@@ -150,7 +150,7 @@ class LabelShapeTest(unittest.TestCase):
         from pipeline.intel_classify import classify_deterministic
 
         label = classify_deterministic(_event(title="Bitcoin rallies", markets=["crypto"]))
-        for field in ("topic", "nature", "region", "gist", "confidence", "source"):
+        for field in ("topic", "nature", "region", "gist", "confidence", "source", "title"):
             self.assertIn(field, label)
 
     def test_gist_is_empty_for_deterministic(self):
@@ -159,6 +159,13 @@ class LabelShapeTest(unittest.TestCase):
 
         label = classify_deterministic(_event(title="Bitcoin rallies", markets=["crypto"]))
         self.assertEqual(label["gist"], "")
+
+    def test_title_is_captured_on_the_label(self):
+        """intel_events is not persisted, so the label must carry its own title."""
+        from pipeline.intel_classify import classify_deterministic
+
+        label = classify_deterministic(_event(title="Bitcoin rallies", markets=["crypto"]))
+        self.assertEqual(label["title"], "Bitcoin rallies")
 
     def test_batch_helper_returns_only_classified(self):
         from pipeline.intel_classify import classify_batch_deterministic
