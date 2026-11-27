@@ -190,5 +190,60 @@ class BatchRunTest(unittest.TestCase):
         self.assertEqual(out["e1"]["model"], "deepseek-v4.1-flash-1017")
 
 
+class TokenBudgetRegressionTest(unittest.TestCase):
+    """100 events at max_tokens=8000 returned an EMPTY answer in production:
+    thinking consumed the whole shared budget. The request must scale."""
+
+    def test_budget_scales_with_batch_size(self):
+        from pipeline import intel_classify_llm
+
+        seen = {}
+
+        def capture(messages, **kw):
+            seen.update(kw)
+            return _reply([])
+
+        events = [_event(f"e{i}", f"Story {i}") for i in range(100)]
+        with patch.object(intel_classify_llm.qianwen_client, "complete",
+                          side_effect=capture):
+            intel_classify_llm.classify_with_llm(events, existing={}, batch_size=100)
+        self.assertGreater(seen.get("max_tokens", 0), 8000,
+                           "100-event batch needs more than the flat 8000 that failed")
+
+    def test_empty_reply_triggers_smaller_retry(self):
+        from pipeline import intel_classify_llm
+
+        calls = []
+
+        def flaky(messages, **kw):
+            calls.append(len(messages[0]["content"]))
+            if len(calls) == 1:
+                return _reply([])           # empty, as production did
+            return _reply([{"event_id": "e0", "topic": "crypto",
+                            "nature": "fact", "gist": "g"}])
+
+        events = [_event(f"e{i}", f"Story {i}") for i in range(20)]
+        with patch.object(intel_classify_llm.qianwen_client, "complete", side_effect=flaky):
+            out = intel_classify_llm.classify_with_llm(events, existing={}, batch_size=20)
+        self.assertGreaterEqual(len(calls), 2, "empty reply must be retried smaller")
+        self.assertIn("e0", out)
+
+    def test_small_batch_empty_reply_not_retried_forever(self):
+        from pipeline import intel_classify_llm
+
+        calls = []
+
+        def always_empty(messages, **kw):
+            calls.append(1)
+            return _reply([])
+
+        events = [_event(f"e{i}", f"Story {i}") for i in range(5)]
+        with patch.object(intel_classify_llm.qianwen_client, "complete",
+                          side_effect=always_empty):
+            out = intel_classify_llm.classify_with_llm(events, existing={}, batch_size=5)
+        self.assertEqual(out, {})
+        self.assertEqual(len(calls), 1, "a tiny batch should not loop")
+
+
 if __name__ == "__main__":
     unittest.main()

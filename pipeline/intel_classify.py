@@ -329,30 +329,79 @@ def topic_summary(labels: dict[str, dict]) -> list[dict]:
 
 
 # ── 统一入口（T2）──────────────────────────────────────────────
+def load_history_labels(limit: int = 4000) -> list[dict]:
+    """Recent labels used as retrieval candidates (titles + verdicts)."""
+    import sqlite3
+    import time as _time
+
+    from config import settings
+
+    conn = sqlite3.connect(settings.DB_PATH, timeout=15)
+    try:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """SELECT l.event_id, l.topic, l.region, l.nature, l.gist, l.confidence,
+                      l.created_at
+               FROM intel_event_labels l
+               ORDER BY l.created_at DESC LIMIT ?""", (int(limit),)).fetchall()
+        out = [dict(r) for r in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+    return out
+
+
 def classify_all(events: Iterable[dict], *, run_id: str = "",
-                 use_llm: bool = True, batch_size: int = 80) -> dict[str, dict]:
-    """Deterministic first, LLM for the remainder, existing labels reused.
+                 use_llm: bool = True, batch_size: int = 80,
+                 use_retrieval: bool = True,
+                 history: Optional[list[dict]] = None) -> dict[str, dict]:
+    """Deterministic → RAG cache → LLM for the remainder.
 
     Idempotent by construction: an event already in `intel_event_labels` is never
     classified again, so repeated runs only pay for genuinely new events.
     """
+    import time as _time
+
     events = [e for e in (events or []) if e.get("event_id")]
     ids = [str(e["event_id"]) for e in events]
 
     existing = load_labels(ids)
-    deterministic = classify_batch_deterministic(
-        [e for e in events if str(e["event_id"]) not in existing])
+    fresh = [e for e in events if str(e["event_id"]) not in existing]
 
-    produced: dict[str, dict] = dict(deterministic)
-    if use_llm:
-        pending = [e for e in events
-                   if str(e["event_id"]) not in existing
-                   and str(e["event_id"]) not in produced]
-        if pending:
-            from pipeline.intel_classify_llm import classify_with_llm
+    produced: dict[str, dict] = dict(classify_batch_deterministic(fresh))
 
-            produced.update(classify_with_llm(
-                pending, existing=existing, batch_size=batch_size, run_id=run_id))
+    remaining = [e for e in fresh if str(e["event_id"]) not in produced]
+
+    # RAG: reuse high-similarity historical labels instead of paying the model.
+    if use_retrieval and remaining:
+        from pipeline.intel_retrieval import retrieve_batch
+
+        pool = history if history is not None else load_history_labels()
+        now = int(_time.time())
+        found = retrieve_batch(remaining, pool, now=now) if pool else {
+            "cache": {}, "anchors": {}, "pending": [str(e["event_id"]) for e in remaining]}
+        for event_id, cached in (found.get("cache") or {}).items():
+            produced[event_id] = {
+                "event_id": event_id,
+                "topic": cached["topic"],
+                "region": cached.get("region"),
+                "nature": cached.get("nature") or "fact",
+                "gist": cached.get("gist") or "",
+                "confidence": 0.7,
+                "source": "rag_cache",
+                "model": None,
+                "reuse_of": cached.get("reuse_of"),
+                "similarity": cached.get("similarity"),
+            }
+        pending_ids = set(found.get("pending") or [])
+        remaining = [e for e in remaining if str(e["event_id"]) in pending_ids]
+
+    if use_llm and remaining:
+        from pipeline.intel_classify_llm import classify_with_llm
+
+        produced.update(classify_with_llm(
+            remaining, existing=existing, batch_size=batch_size, run_id=run_id))
 
     if produced:
         save_labels(produced, run_id=run_id)

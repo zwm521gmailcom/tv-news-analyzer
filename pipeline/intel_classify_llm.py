@@ -121,12 +121,32 @@ def classify_with_llm(events: Iterable[dict], *,
         try:
             reply = qianwen_client.complete(
                 [{"role": "user", "content": build_classify_prompt(batch)}],
-                model=model, max_tokens=8000, reasoning_effort="low", timeout=300,
+                # Thinking and answer SHARE this budget. 100 events produced an
+                # empty answer at 8000 (thinking consumed all of it), so the
+                # budget scales with batch size and keeps a wide margin.
+                model=model, max_tokens=max(8000, 400 * len(batch) + 8000),
+                reasoning_effort="low", timeout=600,
             )
             payload = qianwen_client.extract_json(reply["content"])
         except qianwen_client.QianwenError:
             # One bad batch must not cost the others their labels.
             continue
+        if not isinstance(payload, dict) or not payload.get("labels"):
+            # An empty reply usually means the budget ran out mid-thought.
+            # Retry once with half the batch before giving up on it.
+            if len(batch) > 10:
+                half = len(batch) // 2
+                try:
+                    reply = qianwen_client.complete(
+                        [{"role": "user", "content": build_classify_prompt(batch[:half])}],
+                        model=model, max_tokens=max(8000, 400 * half + 8000),
+                        reasoning_effort="low", timeout=600,
+                    )
+                    payload = qianwen_client.extract_json(reply["content"])
+                except qianwen_client.QianwenError:
+                    continue
+            else:
+                continue
 
         parsed = parse_labels(payload, known_ids=pending_ids)
         for label in parsed.values():
