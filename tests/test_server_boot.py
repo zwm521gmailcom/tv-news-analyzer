@@ -47,5 +47,34 @@ class ServerBootContractTest(unittest.TestCase):
                 self.assertEqual(client.get(path).status_code, 404, path)
 
 
+class IntelEndpointsPresentTest(unittest.TestCase):
+    """Guard against endpoint loss during region-based edits.
+
+    Rewriting the topics API once silently removed /api/intel/background because
+    both lived between the same two markers.
+    """
+
+    REQUIRED = (
+        "/api/topics/summary",
+        "/api/topics/events",
+        "/api/intel/background",
+        "/api/intel/threads",
+        "/api/intel/events",
+        "/api/intel/review",
+        "/api/intel/auto_status",
+        "/api/calendar",
+    )
+
+    def test_all_intel_endpoints_declared_exactly_once(self):
+        import os
+        import re
+
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        src = open(os.path.join(root, "web", "server.py"), encoding="utf-8").read()
+        for path in self.REQUIRED:
+            count = len(re.findall(r'@app\.route\("' + re.escape(path) + r'"', src))
+            self.assertEqual(count, 1, f"{path} declared {count} times")
+
+
 if __name__ == "__main__":
     unittest.main()

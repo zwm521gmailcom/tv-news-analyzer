@@ -775,6 +775,37 @@ def api_topics_events():
     return jsonify({"ok": True, "topic": topic, "count": len(rows), "events": rows})
 
 
+@app.route("/api/intel/background")
+def api_intel_background():
+    """Reading context for /intel: what else was happening.
+
+    The reasoning prompt no longer repeats the whole day, so the page surfaces
+    it here — events outside the current narrative threads.
+    """
+    topics = [t.strip() for t in (request.args.get("topics") or "").split(",") if t.strip()]
+    try:
+        limit = max(1, min(int(request.args.get("limit", 30)), 200))
+    except (TypeError, ValueError):
+        limit = 30
+
+    where, params = "", ()
+    if topics:
+        marks = ",".join("?" for _ in topics)
+        where, params = f"WHERE topic IN ({marks})", tuple(topics)
+
+    db = get_db()
+    try:
+        rows = [dict(r) for r in db.execute(
+            f"""SELECT event_id, title, topic, nature, gist, created_at
+                FROM intel_event_labels {where}
+                ORDER BY created_at DESC, event_id LIMIT ?""", params + (limit,))]
+    finally:
+        db.close()
+    for r in rows:
+        r["display"] = (r.get("gist") or r.get("title") or "").strip()
+    return jsonify({"ok": True, "count": len(rows), "topics": topics, "events": rows})
+
+
 # ── Pages ─────────────────────────────────────────────────
 
 @app.route("/")
