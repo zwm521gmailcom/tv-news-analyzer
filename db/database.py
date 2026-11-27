@@ -139,6 +139,28 @@ CREATE INDEX IF NOT EXISTS idx_intel_scenarios_thread ON intel_scenarios(thread_
 CREATE INDEX IF NOT EXISTS idx_intel_scenarios_due ON intel_scenarios(outcome, due_date);
 
 
+-- ── 情报板块：事件分类（v1.4 T1）────────────────────────────────
+-- L2a：覆盖全部事件（不止 Top 40）。与 intel_events 分开存——
+-- 后者是 L1 纯计算结果可随时重算，前者是分类产出（含 LLM），
+-- 生命周期与成本都不同。
+CREATE TABLE IF NOT EXISTS intel_event_labels (
+    event_id   TEXT PRIMARY KEY,
+    topic      TEXT NOT NULL,
+    region     TEXT,
+    nature     TEXT NOT NULL DEFAULT 'fact',
+    gist       TEXT NOT NULL DEFAULT '',
+    confidence REAL NOT NULL DEFAULT 1.0,
+    source     TEXT NOT NULL DEFAULT 'deterministic',  -- deterministic|rag_cache|llm
+    model      TEXT,
+    run_id     TEXT,
+    reuse_of   TEXT,        -- rag_cache 时指向被复用的历史 event_id
+    similarity REAL,        -- rag_cache 时的相似度
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_intel_labels_topic ON intel_event_labels(topic);
+CREATE INDEX IF NOT EXISTS idx_intel_labels_source ON intel_event_labels(source);
+
+
 -- ── 已下线模块的历史数据（v1.3）────────────────────────────
 -- 关系图 / 事件标注模块已移除：geo_events、event_summaries、event_relations、
 -- news_event_tags、region_narratives、hour_causal_narratives 不再由代码写入，
