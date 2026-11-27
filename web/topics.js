@@ -1,22 +1,26 @@
-/* 话题分类页（T4）。
+/* 话题分类页（T4，重做）。
  *
- * 目的：让原先被推演忽略的 97% 事件可见、可浏览。
- * gist 是模型产出，一律 escapeHtml 后再渲染。
+ * 设计原则：统计数字本身没有信息量。用户想知道「这类里都有什么」，
+ * 所以每个话题卡片直接显示几条真实内容，点开看全部。
+ * gist 是模型产出，标题是新闻原文，一律 escapeHtml。
  */
 (function () {
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const state = { topic: '', limit: 200 };
+  const state = { topic: '', summary: [] };
 
-  const TOPIC_LABEL = {
-    crypto: '加密', central_bank: '央行', commodity: '商品',
-    macro_policy: '宏观', geopolitics: '地缘', market_move: '行情',
-    regulatory: '监管', corporate: '公司', technology: '科技', other: '其他',
-  };
-  const NATURE_LABEL = {
-    fact: '事实', expectation: '预期', opinion: '观点',
-    recap: '复盘', notice: '公告',
+  const TOPIC = {
+    crypto: { label: '加密', color: '#f7931a' },
+    market_move: { label: '行情', color: '#a78bfa' },
+    commodity: { label: '商品', color: '#ffb454' },
+    macro_policy: { label: '宏观', color: '#2ecc71' },
+    central_bank: { label: '央行', color: '#4c8dff' },
+    geopolitics: { label: '地缘', color: '#ff6b6b' },
+    corporate: { label: '公司', color: '#4dd0e1' },
+    technology: { label: '科技', color: '#38bdf8' },
+    regulatory: { label: '监管', color: '#94a3b8' },
+    other: { label: '其他', color: '#6b7690' },
   };
   const SOURCE_LABEL = { deterministic: '规则', llm: '模型', rag_cache: '复用' };
 
@@ -26,96 +30,122 @@
       .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
-  function topicName(t) { return TOPIC_LABEL[t] || t; }
+  function meta(t) { return TOPIC[t] || { label: t, color: '#6b7690' }; }
 
-  function renderDist(data) {
-    const el = $('dist');
+  function sampleText(s) {
+    // gist is the提炼; title is the original. Prefer gist, always have one.
+    return (s.gist || '').trim() || (s.title || '').trim();
+  }
+
+  function renderGrid(data) {
+    const el = $('grid');
     if (!data.topics.length) {
       el.innerHTML = '<div class="state">暂无分类数据。</div>';
       return;
     }
     const max = Math.max(...data.topics.map((t) => t.count));
+
     el.innerHTML = data.topics.map((t) => {
+      const m = meta(t.topic);
+      // Topics classified by rules carry no gist; show titles so the card
+      // still tells the reader what is inside.
+      const samples = (t.samples || []).map((s) => sampleText(s)).filter(Boolean);
+      const rows = samples.length
+        ? samples.map((text) => `<div class="sample">${escapeHtml(text)}</div>`).join('')
+        : '<div class="sample muted">（暂无可读内容）</div>';
       const width = Math.round((t.count / max) * 100);
-      const active = state.topic === t.topic ? ' active' : '';
-      return `<div class="dist-row${active}" data-topic="${escapeHtml(t.topic)}">
-        <span class="dist-name">${escapeHtml(topicName(t.topic))}</span>
-        <span class="dist-bar"><span class="dist-fill" style="width:${width}%"></span></span>
-        <span class="dist-num">${t.count} · ${(t.share * 100).toFixed(1)}%</span>
-      </div>`;
+      return `<article class="card" data-topic="${escapeHtml(t.topic)}">
+        <div class="card-head">
+          <span class="card-dot" style="background:${m.color}"></span>
+          <span class="card-title">${escapeHtml(m.label)}</span>
+          <span class="card-count">${t.count} 条 · ${(t.share * 100).toFixed(1)}%</span>
+        </div>
+        <div class="samples">${rows}</div>
+        <div class="card-foot">
+          <span class="bar"><span class="bar-fill" style="width:${width}%"></span></span>
+          <span class="card-more">查看全部 →</span>
+        </div>
+      </article>`;
     }).join('');
 
-    el.querySelectorAll('.dist-row').forEach((row) => {
-      row.addEventListener('click', () => {
-        state.topic = row.getAttribute('data-topic');
-        $('topic-select').value = state.topic;
-        load();
-      });
+    el.querySelectorAll('.card').forEach((card) => {
+      card.addEventListener('click', () => openTopic(card.getAttribute('data-topic')));
     });
-
-    const sel = $('topic-select');
-    sel.innerHTML = '<option value="">全部话题</option>' + data.topics.map((t) =>
-      `<option value="${escapeHtml(t.topic)}">${escapeHtml(topicName(t.topic))} (${t.count})</option>`
-    ).join('');
-    sel.value = state.topic;
   }
 
-  function renderEvents(data) {
-    const el = $('content');
+  function renderDetail(data) {
+    const m = meta(data.topic);
+    $('detail-title').textContent = m.label;
+    $('detail-count').textContent = `${data.count} 条`;
+
     if (!data.events.length) {
-      el.innerHTML = '<div class="state">该话题下暂无事件。</div>';
+      $('detail-list').innerHTML = '<div class="state">该话题下暂无事件。</div>';
       return;
     }
-    el.innerHTML = data.events.map((e) => {
-      // gist is the point of this page; fall back so a missing one is obvious.
-      const gist = e.gist || '（暂无提炼）';
-      const src = SOURCE_LABEL[e.source] || e.source;
-      const cls = e.source === 'llm' ? 'llm' : e.source === 'rag_cache' ? 'rag' : '';
-      return `<div class="ev t-${escapeHtml(e.topic)}">
-        <div class="ev-body">
-          <div class="ev-gist">${escapeHtml(gist)}</div>
-          <div class="ev-title">${escapeHtml(e.title || e.event_id)}</div>
-          <div class="ev-meta">
-            <span class="tag">${escapeHtml(topicName(e.topic))}</span>
-            <span class="tag">${escapeHtml(NATURE_LABEL[e.nature] || e.nature || '—')}</span>
-            ${e.region ? `<span class="tag">${escapeHtml(e.region)}</span>` : ''}
-            <span class="tag ${cls}">${escapeHtml(src)}</span>
+    const byDay = {};
+    for (const e of data.events) {
+      (byDay[e.day || '—'] = byDay[e.day || '—'] || []).push(e);
+    }
+    const days = Object.keys(byDay).sort().reverse();
+
+    $('detail-list').innerHTML = days.map((day) => {
+      const items = byDay[day].map((e) => {
+        const line = escapeHtml(e.display || '（暂无内容）');
+        const title = e.title && e.display !== e.title
+          ? `<div class="ev-title">${escapeHtml(e.title)}</div>` : '';
+        const src = SOURCE_LABEL[e.source] || e.source;
+        const cls = e.source === 'llm' ? 'llm' : '';
+        return `<div class="ev" style="border-left-color:${m.color}">
+          <div class="ev-body">
+            <div class="ev-line">${line}</div>
+            ${title}
           </div>
-        </div>
-      </div>`;
+          <span class="tag ${cls}">${escapeHtml(src)}</span>
+        </div>`;
+      }).join('');
+      return `<section class="day-group">
+        <div class="day-head">${escapeHtml(day)} · ${byDay[day].length} 条</div>
+        ${items}
+      </section>`;
     }).join('');
+  }
+
+  async function openTopic(topic) {
+    state.topic = topic;
+    $('grid-view').style.display = 'none';
+    $('detail').classList.add('open');
+    $('detail-list').innerHTML = '<div class="state">正在加载…</div>';
+    try {
+      const r = await fetch(`/api/topics/events?topic=${encodeURIComponent(topic)}&limit=300`,
+                            { cache: 'no-store' });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      renderDetail(await r.json());
+    } catch (e) {
+      $('detail-list').innerHTML = `<div class="state error">加载失败：${escapeHtml(e.message)}</div>`;
+    }
+  }
+
+  function closeTopic() {
+    state.topic = '';
+    $('detail').classList.remove('open');
+    $('grid-view').style.display = '';
   }
 
   async function load() {
-    const params = new URLSearchParams({ limit: String(state.limit) });
-    if (state.topic) params.set('topic', state.topic);
     try {
-      const [distRes, evRes] = await Promise.all([
-        fetch('/api/topics/summary', { cache: 'no-store' }),
-        fetch(`/api/topics/events?${params.toString()}`, { cache: 'no-store' }),
-      ]);
-      if (!distRes.ok || !evRes.ok) throw new Error('HTTP error');
-      const dist = await distRes.json();
-      const evs = await evRes.json();
-      renderDist(dist);
-      renderEvents(evs);
-      $('summary').textContent = `${evs.count} 个事件 / 共 ${dist.total} 个已分类`;
+      const r = await fetch('/api/topics/summary?preview=3', { cache: 'no-store' });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const data = await r.json();
+      if (!data.ok) throw new Error(data.error || '加载失败');
+      state.summary = data.topics;
+      renderGrid(data);
     } catch (e) {
-      $('content').innerHTML = `<div class="state error">加载失败：${escapeHtml(e.message)}</div>`;
-      $('summary').textContent = '—';
+      $('grid').innerHTML = `<div class="state error">加载失败：${escapeHtml(e.message)}</div>`;
     }
   }
 
   function bind() {
-    $('topic-select').addEventListener('change', (e) => {
-      state.topic = e.target.value;
-      load();
-    });
-    $('reset-btn').addEventListener('click', () => {
-      state.topic = '';
-      $('topic-select').value = '';
-      load();
-    });
+    $('back-btn').addEventListener('click', closeTopic);
   }
 
   if (document.readyState === 'loading') {

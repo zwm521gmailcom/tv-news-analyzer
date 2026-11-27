@@ -91,11 +91,38 @@ class TopicsApiTest(unittest.TestCase):
         d = self.client.get("/api/topics/events").get_json()
         self.assertEqual(len(d["events"]), 4)
 
+    def test_summary_carries_readable_samples(self):
+        """Counting alone is useless: each topic must show what is inside."""
+        d = self.client.get("/api/topics/summary").get_json()
+        for t in d["topics"]:
+            self.assertIn("samples", t)
+        crypto = next(t for t in d["topics"] if t["topic"] == "crypto")
+        self.assertTrue(crypto["samples"])
+        self.assertTrue(crypto["samples"][0]["title"])
+
+    def test_events_carry_display_and_day(self):
+        d = self.client.get("/api/topics/events").get_json()
+        for e in d["events"]:
+            self.assertTrue(e["display"], "every event needs one readable line")
+            self.assertRegex(e["day"], r"^\d{4}-\d{2}-\d{2}$")
+
     def test_event_carries_gist_and_title(self):
         d = self.client.get("/api/topics/events?topic=crypto").get_json()
         e = d["events"][0]
         self.assertTrue(e["gist"])
         self.assertTrue(e["title"])
+
+    def test_display_falls_back_to_title_when_gist_missing(self):
+        """Rule-classified events have no gist; the title must stand in."""
+        import sqlite3
+
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("UPDATE intel_event_labels SET gist='' WHERE topic='crypto'")
+            conn.commit()
+        d = self.client.get("/api/topics/events?topic=crypto").get_json()
+        for e in d["events"]:
+            self.assertTrue(e["display"])
+            self.assertEqual(e["display"], e["title"])
 
     def test_unknown_topic_returns_empty_not_error(self):
         d = self.client.get("/api/topics/events?topic=nonexistent").get_json()
@@ -136,10 +163,19 @@ class TopicsFrontendTest(unittest.TestCase):
         for label in ("加密", "央行", "商品", "宏观"):
             self.assertIn(label, self.js)
 
+    def test_card_shows_samples_not_just_numbers(self):
+        self.assertIn("sampleText", self.js)
+        self.assertIn("samples", self.js)
+
+    def test_detail_view_groups_by_day(self):
+        self.assertIn("byDay", self.js)
+        self.assertIn("day-head", self.html)
+
     def test_all_text_escaped(self):
         self.assertIn("function escapeHtml", self.js)
-        self.assertIn("escapeHtml(gist)", self.js)
-        self.assertIn("escapeHtml(e.title", self.js)
+        self.assertIn("escapeHtml(text)", self.js)      # card samples
+        self.assertIn("escapeHtml(e.title", self.js)    # detail titles
+        self.assertIn("escapeHtml(e.display", self.js)  # detail lines
 
     def test_layout_conventions(self):
         self.assertIn("position: sticky", self.html)

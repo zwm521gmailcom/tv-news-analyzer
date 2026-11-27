@@ -701,43 +701,57 @@ def api_intel_auto_status():
 # ── 话题分类 API（v1.4 T4，只读）─────────────────────────────────
 @app.route("/api/topics/summary")
 def api_topics_summary():
-    """话题分布：让 97% 原先被忽略的事件可见。"""
+    """话题概述：每个话题的总数 + 最近几条代表事件。
+
+    单看数字没有意义——用户要的是「这类里都有什么」，所以每个话题都带几条
+    可读的标题/提炼，让分布本身就能当浏览入口。
+    """
     try:
         hours = max(1, min(int(request.args.get("hours", 48)), 24 * 90))
     except (TypeError, ValueError):
         hours = 48
+    try:
+        preview = max(1, min(int(request.args.get("preview", 3)), 10))
+    except (TypeError, ValueError):
+        preview = 3
     since = int(time.time()) - hours * 3600
 
     db = get_db()
     try:
-        # Count labels produced in the window; fall back to all labels when the
-        # window is empty so a quiet period still shows the distribution.
         rows = [dict(r) for r in db.execute(
-            """SELECT l.topic, COUNT(*) n
-               FROM intel_event_labels l
-               WHERE l.created_at >= ?
-               GROUP BY l.topic ORDER BY n DESC""", (since,))]
+            """SELECT topic, COUNT(*) n
+               FROM intel_event_labels WHERE created_at >= ?
+               GROUP BY topic ORDER BY n DESC""", (since,))]
         if not rows:
             rows = [dict(r) for r in db.execute(
-                """SELECT topic, COUNT(*) n
-                   FROM intel_event_labels GROUP BY topic ORDER BY n DESC""")]
+                """SELECT topic, COUNT(*) n FROM intel_event_labels
+                   GROUP BY topic ORDER BY n DESC""")]
+
+        topics = []
+        for row in rows:
+            samples = [dict(r) for r in db.execute(
+                """SELECT title, gist, created_at FROM intel_event_labels
+                   WHERE topic = ? ORDER BY created_at DESC, event_id LIMIT ?""",
+                (row["topic"], preview))]
+            topics.append({"topic": row["topic"], "count": row["n"],
+                           "samples": samples})
     finally:
         db.close()
 
-    total = sum(r["n"] for r in rows)
-    topics = [{"topic": r["topic"], "count": r["n"],
-               "share": round(r["n"] / total, 4) if total else 0.0} for r in rows]
+    total = sum(t["count"] for t in topics)
+    for t in topics:
+        t["share"] = round(t["count"] / total, 4) if total else 0.0
     return jsonify({"ok": True, "hours": hours, "total": total, "topics": topics})
 
 
 @app.route("/api/topics/events")
 def api_topics_events():
-    """按话题浏览事件。gist 为空时退回标题，保证每条都可读。"""
+    """按话题浏览事件，按天分组。gist 缺失时回退标题。"""
     topic = (request.args.get("topic") or "").strip()
     try:
-        limit = max(1, min(int(request.args.get("limit", 200)), 1000))
+        limit = max(1, min(int(request.args.get("limit", 300)), 1000))
     except (TypeError, ValueError):
-        limit = 200
+        limit = 300
 
     where, params = "", ()
     if topic:
@@ -749,56 +763,16 @@ def api_topics_events():
                        source, created_at
                 FROM intel_event_labels {where}
                 ORDER BY created_at DESC, event_id LIMIT ?""", params + (limit,))]
-        # `title` is stored on the label itself: intel_events is a pure L1
-        # computation and is not persisted, so the label is the only place the
-        # event title survives. Fall back to raw_news for older rows.
-        missing = [r["event_id"] for r in rows if not r.get("title")]
-        if missing:
-            title_map: dict[str, str] = {}
-            for start in range(0, len(missing), 400):
-                chunk = missing[start:start + 400]
-                marks = ",".join("?" for _ in chunk)
-                for t in db.execute(
-                        f"SELECT id, title FROM raw_news WHERE id IN ({marks})", chunk):
-                    title_map[str(t["id"])] = t["title"]
-            for r in rows:
-                if not r.get("title"):
-                    r["title"] = title_map.get(str(r["event_id"]), "")
-        for r in rows:
-            r.setdefault("title", "")
     finally:
         db.close()
 
+    for r in rows:
+        # One readable line per event: never show a bare id to the reader.
+        r["display"] = (r.get("gist") or r.get("title") or "").strip()
+        r["day"] = datetime.fromtimestamp(
+            int(r.get("created_at") or 0), timezone(timedelta(hours=8))
+        ).strftime("%Y-%m-%d")
     return jsonify({"ok": True, "topic": topic, "count": len(rows), "events": rows})
-
-
-@app.route("/api/intel/background")
-def api_intel_background():
-    """Reading context: recent classified events not in the narrative threads.
-
-    The reasoning prompt no longer repeats the whole day, so the page offers it
-    here — what else was happening while this thread developed.
-    """
-    topics = [t.strip() for t in (request.args.get("topics") or "").split(",") if t.strip()]
-    try:
-        limit = max(1, min(int(request.args.get("limit", 30)), 200))
-    except (TypeError, ValueError):
-        limit = 30
-
-    where, params = "", ()
-    if topics:
-        marks = ",".join("?" for _ in topics)
-        where, params = f"WHERE topic IN ({marks})", tuple(topics)
-
-    db = get_db()
-    try:
-        rows = [dict(r) for r in db.execute(
-            f"""SELECT event_id, title, topic, nature, gist, created_at
-                FROM intel_event_labels {where}
-                ORDER BY created_at DESC, event_id LIMIT ?""", params + (limit,))]
-    finally:
-        db.close()
-    return jsonify({"ok": True, "count": len(rows), "topics": topics, "events": rows})
 
 
 # ── Pages ─────────────────────────────────────────────────
