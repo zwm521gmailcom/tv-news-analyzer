@@ -85,3 +85,10 @@ INTEL_TASK_ROOT: str = os.getenv("INTEL_TASK_ROOT", "")
 INTEL_AUTO_RUN: bool = os.getenv("INTEL_AUTO_RUN", "").lower() in ("1", "true", "yes")
 INTEL_AUTO_HOUR: int = int(os.getenv("INTEL_AUTO_HOUR", "4"))
 INTEL_AUTO_MINUTE: int = int(os.getenv("INTEL_AUTO_MINUTE", "10"))
+
+# 话题分类循环（U1）。默认开启：实测 6h 窗口仅约 1 条需 LLM，
+# 其余全由确定性规则覆盖，成本近乎为零。事件生命周期中位 1.3h，
+# 日频会让事件上台时已过期约 20h，故按 2h 增量。
+INTEL_CLASSIFY_RUN: bool = os.getenv("INTEL_CLASSIFY_RUN", "true").lower() in ("1", "true", "yes")
+INTEL_CLASSIFY_INTERVAL_H: int = int(os.getenv("INTEL_CLASSIFY_INTERVAL_H", "2"))
+INTEL_CLASSIFY_WINDOW_H: int = int(os.getenv("INTEL_CLASSIFY_WINDOW_H", "6"))

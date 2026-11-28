@@ -7,7 +7,7 @@ from core.fetcher import TradingViewFetcher
 from core.cookie_manager import CookieManager
 from pipeline.orchestrator import Orchestrator
 from display.console import ConsoleDisplay
-from pipeline import intel_auto
+from pipeline import intel_auto, intel_classify_run
 
 
 
@@ -54,6 +54,8 @@ class Scheduler:
         coros = [self._poll_loop]
         if self._price_fetcher:
             coros.append(self._price_fetcher.run)
+        if intel_classify_run.is_enabled():
+            coros.append(self._intel_classify_loop)
         if intel_auto.is_enabled():
             coros.append(self._intel_auto_loop)
         return coros
@@ -62,6 +64,38 @@ class Scheduler:
         """启动并发协程"""
         self.display.show_startup()
         await asyncio.gather(*(factory() for factory in self._build_coros()))
+
+    async def _intel_classify_loop(self):
+        """话题分类增量循环（默认每 2 小时）。
+
+        与推演循环一样必须自己吞掉所有异常：分类失败只是话题页数据陈旧，
+        绝不能让新闻采集停摆。
+        """
+        # 首次启动立即跑一次，避免重启后要等满一个间隔。
+        first = True
+        while not self._stop_event.is_set():
+            try:
+                if not first:
+                    interval = max(1, int(getattr(settings, "INTEL_CLASSIFY_INTERVAL_H", 2)))
+                    try:
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=interval * 3600)
+                        break
+                    except asyncio.TimeoutError:
+                        pass
+                first = False
+                result = await asyncio.to_thread(intel_classify_run.run_once)
+                if result.get("ok"):
+                    if result.get("classified"):
+                        print(f"[Scheduler] 话题分类 +{result['classified']}"
+                              f" / {result['events']} 事件")
+                else:
+                    print(f"[Scheduler] 话题分类失败(已忽略): {result.get('error')}")
+            except Exception as e:
+                print(f"[Scheduler] 话题分类循环异常(已忽略): {e}")
+                try:
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=300)
+                except asyncio.TimeoutError:
+                    pass
 
     async def _intel_auto_loop(self):
         """每日一次情报推演（默认关闭，INTEL_AUTO_RUN=true 才启用）。
