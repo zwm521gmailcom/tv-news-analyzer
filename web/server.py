@@ -1218,33 +1218,48 @@ def api_backfill_stop():
 # ── API: AI 配置状态（只读 — 永不出 API key 原值）─────────
 @app.route("/api/system/ai_status")
 def api_system_ai_status():
-    """AI provider 配置的实时状态（前端 /system + /config/backfill 共用）。
+    """Report the provider that is ACTUALLY used, plus the retired one.
 
-    安全：永远不返回 API key 原值。只返回是否已配置 + 长度 + 来源描述。
-    v1.3 起洞察模块与 Codex 日频链路已移除，这里只报告 provider 配置本身。
+    Reporting MiniMax here was misleading: its key returns 401 and nothing calls
+    it. The live channel is the Qianwen Token Plan (flash-1017), whose key lives
+    in ~/.dsh/.credentials.yaml and never enters this project.
     """
-    api_key = (_settings.MINIMAX_API_KEY or "").strip()
-    api_key_set = bool(api_key)
-    # 仅暴露长度和首/末 4 位掩码（便于用户确认是同一把 key）
-    api_key_masked = None
-    if api_key_set and len(api_key) >= 8:
-        api_key_masked = f"{api_key[:4]}…{api_key[-4:]}（共 {len(api_key)} 字符）"
-    elif api_key_set:
-        api_key_masked = f"（共 {len(api_key)} 字符）"
+    from core import qianwen_client
 
     project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     env_path = os.path.join(project_root, ".env")
 
+    # Live channel
+    try:
+        key = qianwen_client.load_api_key()
+        active_key_set = bool(key)
+        active_key_masked = (f"{key[:4]}…{key[-4:]}（共 {len(key)} 字符）"
+                             if active_key_set and len(key) >= 8 else None)
+    except Exception:
+        active_key_set = False
+        active_key_masked = None
+
+    # Retired channel: still shown so the config is not mistaken for in-use.
+    legacy_key = (_settings.MINIMAX_API_KEY or "").strip()
+
     return jsonify({
-        "provider":        "MiniMax",
-        "model":           _settings.MINIMAX_MODEL,
-        "base_url":        _settings.MINIMAX_BASE_URL,
-        "api_key_set":     api_key_set,
-        "api_key_masked":  api_key_masked,
-        "api_key_source":  ".env (MINIMAX_API_KEY)",
-        "api_key_path":    env_path,
-        "env_exists":      os.path.exists(env_path),
-        "note":            "API key 配置在 .env 文件，修改后需重启 News/Web 服务才能生效。",
+        "provider": "Qianwen Token Plan",
+        "model": getattr(_settings, "INTEL_MODEL", "deepseek-v4.1-flash-1017"),
+        "base_url": getattr(_settings, "INTEL_BASE_URL",
+                            "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"),
+        "api_key_set": active_key_set,
+        "api_key_masked": active_key_masked,
+        "api_key_source": "~/.dsh/.credentials.yaml (DASHSCOPE_API_KEY)",
+        "api_key_path": os.path.expanduser(qianwen_client.CREDENTIALS_PATH),
+        "env_exists": os.path.exists(env_path),
+        "note": "密钥不在项目内，从 DSH 凭据文件读取；修改后重启服务生效。",
+        "legacy": {
+            "provider": "MiniMax",
+            "model": _settings.MINIMAX_MODEL,
+            "configured": bool(legacy_key),
+            "status": "retired",
+            "reason": "key 已失效（401），v1.4 起不再调用，仅保留配置",
+        },
     })
 
 

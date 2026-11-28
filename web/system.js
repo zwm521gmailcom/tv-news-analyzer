@@ -4,7 +4,7 @@
 (function () {
   // ── 数据源（唯一维护点） ──
   const SYSTEM_LOGIC = {
-    lastUpdated: '2026-08-20',
+    lastUpdated: '2026-11-28',
     auto: [
       { id: 'news-poll', name: '新闻轮询', freq: '60s/轮',
         desc: '每 60 秒调 TradingView 列表接口拉中英双语新闻',
@@ -45,7 +45,7 @@
         config_page: null  // schema 改动需要改代码，无配置页
       },
       { id: 'db-backup', name: 'DB 定期备份', freq: '每日（默认 03:00）',
-        desc: 'SQLite 在线热备 + gzip 压缩 + 自动清理过期（默认保留 7 天）',
+        desc: 'SQLite 在线热备 + gzip 压缩；保留策略已禁用，备份永不自动删除',
         source: 'web/server.py (_backup_scheduler_loop)',
         status: 'active',
         config_page: '/backup'  // 点击 ⚙️ 跳转到 /backup 配置页
@@ -115,7 +115,7 @@
         source: 'web/backup.html + /api/backup/restore',
         status: 'manual' },
       { id: 'manual-backfill', name: '手动回填正文', freq: '—',
-        desc: 'python3 scripts/backfill_story_body.py --limit 1000 --delay 0.5（已部分被 boot-backfill 替代）',
+        desc: 'python3 scripts/backfill_story_body.py --limit 1000 --delay 0.5（日常已由启动回填自动完成，仅在缺口大时手动补）',
         source: 'scripts/backfill_story_body.py',
         status: 'manual',
         config_page: '/config/backfill' },
@@ -290,7 +290,15 @@
       setText('aiKeySource', d.api_key_source || '');
     }
 
-    // v1.3: 洞察模块已移除，这里只展示 provider 配置本身。
+    // 已退役的 MiniMax 仍然展示，但明确标注，避免被误认为在用。
+    const legacyEl = document.getElementById('aiLegacy');
+    if (legacyEl) {
+      const lg = d.legacy || {};
+      legacyEl.innerHTML = lg.provider
+        ? `已退役：${escapeHtml(lg.provider)} ${escapeHtml(lg.model || '')}`
+          + ` — ${escapeHtml(lg.reason || '')}`
+        : '';
+    }
   }
 
   // ── 情报自动推演状态（v1.4）──
