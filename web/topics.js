@@ -8,7 +8,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const state = { topic: '', summary: [] };
+  const state = { topic: '', summary: [], digestWindow: 6 };
 
   const TOPIC = {
     crypto: { label: '加密', color: '#f7931a' },
@@ -30,7 +30,7 @@
       .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
-  function meta(t) { return TOPIC[t] || { label: t, color: '#6b7690' }; }
+  function meta_(t) { return TOPIC[t] || { label: t, color: '#6b7690' }; }
 
   function sampleText(s) {
     // gist is the提炼; title is the original. Prefer gist, always have one.
@@ -46,7 +46,7 @@
     const max = Math.max(...data.topics.map((t) => t.count));
 
     el.innerHTML = data.topics.map((t) => {
-      const m = meta(t.topic);
+      const m = meta_(t.topic);
       // Topics classified by rules carry no gist; show titles so the card
       // still tells the reader what is inside.
       const samples = (t.samples || []).map((s) => sampleText(s)).filter(Boolean);
@@ -74,7 +74,7 @@
   }
 
   function renderDetail(data) {
-    const m = meta(data.topic);
+    const m = meta_(data.topic);
     $('detail-title').textContent = m.label;
     $('detail-count').textContent = `${data.count} 条`;
 
@@ -110,6 +110,48 @@
     }).join('');
   }
 
+  function renderDigest(data) {
+    const el = $('digest-list');
+    const meta = $('digest-meta');
+    if (!data.digests || !data.digests.length) {
+      el.innerHTML = '<div class="state">暂无简介。分类循环每 2 小时生成一次。</div>';
+      if (meta) meta.textContent = '—';
+      return;
+    }
+    if (meta) {
+      const when = data.generated_at
+        ? new Date(data.generated_at * 1000).toLocaleString('zh-CN',
+            { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit',
+              hour: '2-digit', minute: '2-digit', hour12: false })
+        : '—';
+      meta.textContent = `上次生成 ${when} · 每 2 小时刷新`;
+    }
+    el.innerHTML = data.digests.map((d) => {
+      const m = meta_(d.topic);
+      const points = (d.points || []).map((p) => `<li>${escapeHtml(p)}</li>`).join('');
+      return `<article class="digest-card" style="border-left-color:${m.color}">
+        <div class="digest-row">
+          <span class="digest-topic">${escapeHtml(d.label || d.topic)}</span>
+          <span class="digest-count">${d.event_count} 条</span>
+        </div>
+        <div class="digest-headline">${escapeHtml(d.headline)}</div>
+        ${points ? `<ul class="digest-points">${points}</ul>` : ''}
+      </article>`;
+    }).join('');
+  }
+
+  async function loadDigest() {
+    try {
+      const r = await fetch(`/api/topics/digest?window=${state.digestWindow}`,
+                            { cache: 'no-store' });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      renderDigest(await r.json());
+    } catch (e) {
+      $('digest-list').innerHTML =
+        `<div class="state error">简介加载失败：${escapeHtml(e.message)}</div>`;
+    }
+  }
+
   async function openTopic(topic) {
     state.topic = topic;
     $('grid-view').style.display = 'none';
@@ -133,7 +175,7 @@
 
   async function load() {
     try {
-      const r = await fetch('/api/topics/summary?preview=3', { cache: 'no-store' });
+      const r = await fetch('/api/topics/summary?preview=2', { cache: 'no-store' });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const data = await r.json();
       if (!data.ok) throw new Error(data.error || '加载失败');
@@ -146,9 +188,17 @@
 
   function bind() {
     $('back-btn').addEventListener('click', closeTopic);
+    document.querySelectorAll('.win-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.digestWindow = parseInt(btn.dataset.window, 10) || 6;
+        document.querySelectorAll('.win-btn').forEach((b) =>
+          b.classList.toggle('active', b === btn));
+        loadDigest();
+      });
+    });
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => { bind(); load(); });
-  } else { bind(); load(); }
+    document.addEventListener('DOMContentLoaded', () => { bind(); load(); loadDigest(); });
+  } else { bind(); load(); loadDigest(); }
 })();

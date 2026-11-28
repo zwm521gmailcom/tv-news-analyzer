@@ -76,7 +76,9 @@ class RunClassifyOnceTest(unittest.TestCase):
     def test_classifies_new_events(self):
         from pipeline import intel_classify_run
 
-        out = intel_classify_run.run_once(use_llm=False)
+        with patch.object(intel_classify_run.intel_digest, "generate_once",
+                          return_value={"ok": True, "topics": 0}):
+            out = intel_classify_run.run_once(use_llm=False)
         self.assertTrue(out["ok"])
         self.assertGreater(out["classified"], 0)
         self.assertGreater(out["events"], 0)
@@ -84,8 +86,10 @@ class RunClassifyOnceTest(unittest.TestCase):
     def test_second_run_processes_nothing_new(self):
         from pipeline import intel_classify_run
 
-        intel_classify_run.run_once(use_llm=False)
-        second = intel_classify_run.run_once(use_llm=False)
+        with patch.object(intel_classify_run.intel_digest, "generate_once",
+                          return_value={"ok": True, "topics": 0}):
+            intel_classify_run.run_once(use_llm=False)
+            second = intel_classify_run.run_once(use_llm=False)
         self.assertEqual(second["classified"], 0, "known events must not repeat")
 
     def test_failure_is_contained(self):
@@ -105,7 +109,9 @@ class RunClassifyOnceTest(unittest.TestCase):
         with sqlite3.connect(self.db_path) as conn:
             conn.execute("UPDATE raw_news SET published = published - 86400 * 30")
             conn.commit()
-        out = intel_classify_run.run_once(use_llm=False)
+        with patch.object(intel_classify_run.intel_digest, "generate_once",
+                          return_value={"ok": True, "topics": 0}):
+            out = intel_classify_run.run_once(use_llm=False)
         self.assertTrue(out["ok"])
         self.assertEqual(out["events"], 0)
 

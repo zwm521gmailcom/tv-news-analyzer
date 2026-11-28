@@ -173,6 +173,21 @@ CREATE TABLE IF NOT EXISTS intel_topic_daily (
 );
 CREATE INDEX IF NOT EXISTS idx_topic_daily_day ON intel_topic_daily(day);
 
+-- 话题简介：按固定窗口汇总各类「大概在发生什么」。
+-- 与 intel_topic_daily 的区别：后者是每日计数快照，本表是可读的成文简介。
+CREATE TABLE IF NOT EXISTS intel_topic_digest (
+    window_hours INTEGER NOT NULL,     -- 汇总窗口（6 / 12 / 24）
+    topic        TEXT NOT NULL,
+    headline     TEXT NOT NULL,        -- 一句话概括该类在发生什么
+    points       TEXT NOT NULL DEFAULT '[]',  -- JSON: 3-5 条要点
+    event_count  INTEGER NOT NULL DEFAULT 0,
+    generated_at INTEGER NOT NULL DEFAULT 0,
+    model        TEXT,
+    PRIMARY KEY (window_hours, topic)
+);
+CREATE INDEX IF NOT EXISTS idx_topic_digest_gen ON intel_topic_digest(generated_at DESC);
+
+
 -- ── 已下线模块的历史数据（v1.3）────────────────────────────
 -- 关系图 / 事件标注模块已移除：geo_events、event_summaries、event_relations、
 -- news_event_tags、region_narratives、hour_causal_narratives 不再由代码写入，

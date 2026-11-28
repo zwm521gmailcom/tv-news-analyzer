@@ -193,5 +193,97 @@ class TopicsFrontendTest(unittest.TestCase):
         self.assertIn("暂无", self.js)
 
 
+class TopicDigestApiTest(unittest.TestCase):
+    def setUp(self):
+        import asyncio
+        import sqlite3
+        import tempfile
+
+        from config import settings
+        from db.database import init_db
+        import web.server as server
+
+        fd, self.db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        self._old = settings.DB_PATH
+        settings.DB_PATH = self.db_path
+        server._settings.DB_PATH = self.db_path
+        asyncio.run(init_db())
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """INSERT INTO intel_topic_digest
+                   (window_hours, topic, headline, points, event_count, generated_at)
+                   VALUES (6, 'crypto', '加密承压', ?, 409, 1795600000)""",
+                ('["比特币下跌","ETF流出"]',))
+            conn.execute(
+                """INSERT INTO intel_topic_digest
+                   (window_hours, topic, headline, points, event_count, generated_at)
+                   VALUES (24, 'crypto', '24h 视角', ?, 999, 1795600000)""",
+                ('["长期要点"]',))
+            conn.commit()
+        self.server = server
+        server.app.config["TESTING"] = True
+        self.client = server.app.test_client()
+
+    def tearDown(self):
+        from config import settings
+
+        settings.DB_PATH = self._old
+        self.server._settings.DB_PATH = self._old
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            try:
+                os.remove(self.db_path + suffix)
+            except FileNotFoundError:
+                pass
+
+    def test_digest_endpoint(self):
+        d = self.client.get("/api/topics/digest?window=6").get_json()
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["window"], 6)
+        self.assertEqual(d["digests"][0]["headline"], "加密承压")
+        self.assertEqual(d["digests"][0]["label"], "加密")
+        self.assertEqual(len(d["digests"][0]["points"]), 2)
+
+    def test_window_isolated(self):
+        d = self.client.get("/api/topics/digest?window=24").get_json()
+        self.assertEqual(d["digests"][0]["headline"], "24h 视角")
+
+    def test_invalid_window_falls_back(self):
+        d = self.client.get("/api/topics/digest?window=999").get_json()
+        self.assertEqual(d["window"], 6)
+
+    def test_empty_is_ok(self):
+        d = self.client.get("/api/topics/digest?window=12").get_json()
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["digests"], [])
+
+    def test_sorted_by_volume(self):
+        d = self.client.get("/api/topics/digest?window=6").get_json()
+        counts = [x["event_count"] for x in d["digests"]]
+        self.assertEqual(counts, sorted(counts, reverse=True))
+
+
+class TopicsDigestFrontendTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = open(os.path.join(ROOT, "web", "topics.html"), encoding="utf-8").read()
+        cls.js = open(os.path.join(ROOT, "web", "topics.js"), encoding="utf-8").read()
+
+    def test_digest_section_present(self):
+        self.assertIn("digest-list", self.html)
+        self.assertIn("/api/topics/digest", self.js)
+
+    def test_window_switcher(self):
+        for w in ("6", "12", "24"):
+            self.assertIn(f'data-window="{w}"', self.html)
+
+    def test_digest_text_escaped(self):
+        self.assertIn("escapeHtml(d.headline)", self.js)
+        self.assertIn("escapeHtml(p)", self.js)
+
+    def test_cards_are_compact(self):
+        self.assertIn("minmax(240px", self.html, "cards should be narrower now")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -80,12 +80,14 @@ L3 展示层  web/intel.html · web/calendar.html
 | `pipeline/intel_panorama.py` | 事件全景 + 话题日快照 |
 | `pipeline/intel_classify_run.py` | 分类循环（每 2h） |
 | `pipeline/intel_schedule_run.py` | 日程抽取循环（每 6h） |
+| `pipeline/intel_digest.py` | 话题简介生成（随分类循环） |
 
 #### 数据表（7 张，全部 additive）
 
 `intel_events`（L1，可重算）· `intel_threads` · `intel_links` · `intel_scenarios`
 （L2，append-only，历史靠 run_id 区分）· `intel_schedule`（双源日程）·
-`intel_event_labels`（分类 + gist，含 title 快照）· `intel_topic_daily`（话题日快照）
+`intel_event_labels`（分类 + gist，含 title 快照）· `intel_topic_daily`（话题日快照）·
+`intel_topic_digest`（成文话题简介）
 
 #### 运行
 
@@ -181,6 +183,13 @@ INTEL_AUTO_HOUR=4              # 推演时点
 
 **gist 硬规则**：≤40 字 · 只写原文已有事实 · 数字保真 · 主体不清时留空 ·
 禁用「或将/有望」这类预测词（分类层不做预测）。
+
+**话题简介（`intel_topic_digest`）**：每次分类循环后，按话题生成一段成文简介
+（headline ≤30 字 + 2-4 条要点），`/topics` 页底部展示，支持 6/12/24h 切换。
+
+⚠️ **简介必须基于标题而非 gist**：实测 gist 覆盖率极不均匀——加密 3%、央行 6%、
+商品 22%。规则分类的事件没有 gist，而这些恰好是量最大的话题。只拼 gist 的简介
+会对最该看的类别几乎全空。`collect_topic_samples()` 因此优先用 gist、缺失时回退标题。
 
 #### 推理通道实测约束（勿改）
 

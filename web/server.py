@@ -840,6 +840,35 @@ def api_intel_background():
     return jsonify({"ok": True, "count": len(rows), "topics": topics, "events": rows})
 
 
+@app.route("/api/topics/digest")
+def api_topics_digest():
+    """定时生成的成文话题简介：一眼看出各类大致在发生什么。"""
+    from pipeline.intel_digest import TOPIC_ZH, load_digests
+
+    try:
+        window = int(request.args.get("window", 6))
+    except (TypeError, ValueError):
+        window = 6
+    if window not in (6, 12, 24):
+        window = 6
+
+    digests = load_digests(window)
+    items = []
+    latest = 0
+    for topic, d in digests.items():
+        latest = max(latest, int(d.get("generated_at") or 0))
+        items.append({
+            "topic": topic,
+            "label": TOPIC_ZH.get(topic, topic),
+            "headline": d.get("headline") or "",
+            "points": d.get("points") or [],
+            "event_count": int(d.get("event_count") or 0),
+        })
+    items.sort(key=lambda i: -i["event_count"])
+    return jsonify({"ok": True, "window": window, "generated_at": latest,
+                    "count": len(items), "digests": items})
+
+
 # ── Pages ─────────────────────────────────────────────────
 
 @app.route("/")

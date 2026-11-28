@@ -35,9 +35,9 @@ h1 { margin: 6px 0 8px; font-size: 24px; }
 .page-subtitle { margin: 0 0 20px; color: var(--text-2); font-size: 13px; max-width: 780px; }
 
 /* 话题网格：内容优先，数量退为角标 */
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; }
-.card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-  padding: 14px 16px; display: flex; flex-direction: column; cursor: pointer;
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  padding: 11px 13px; display: flex; flex-direction: column; cursor: pointer;
   transition: border-color .12s, transform .12s; }
 .card:hover { border-color: rgba(76,141,255,.4); transform: translateY(-1px); }
 .card-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; }
@@ -45,10 +45,10 @@ h1 { margin: 6px 0 8px; font-size: 24px; }
 .card-count { font-family: var(--font-mono); font-size: 11px; color: var(--muted);
   margin-left: auto; }
 .card-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
-.samples { display: flex; flex-direction: column; gap: 7px; flex: 1; }
-.sample { font-size: 12.5px; color: var(--text-2); line-height: 1.45;
+.samples { display: flex; flex-direction: column; gap: 4px; flex: 1; }
+.sample { font-size: 11.5px; color: var(--text-2); line-height: 1.45;
   padding-left: 10px; border-left: 2px solid rgba(255,255,255,.07);
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical;
   overflow: hidden; }
 .sample.muted { color: var(--muted); font-style: italic; }
 .card-foot { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--border);
@@ -84,6 +84,23 @@ h1 { margin: 6px 0 8px; font-size: 24px; }
 .state { padding: 28px 16px; text-align: center; color: var(--text-2);
   background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
 .state.error { color: #ff6b6b; }
+.digest-section { margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--border); }
+.digest-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+.digest-title { font-size: 16px; font-weight: 600; }
+.digest-meta { font-size: 11px; color: var(--muted); font-family: var(--font-mono); }
+.digest-windows { margin-left: auto; display: flex; gap: 5px; }
+.win-btn { background: var(--panel-strong); color: var(--text-2); border: 1px solid var(--border);
+  border-radius: 5px; padding: 3px 9px; font-size: 11px; cursor: pointer; }
+.win-btn.active { border-color: var(--accent); color: var(--accent); }
+.digest-list { display: flex; flex-direction: column; gap: 10px; }
+.digest-card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  padding: 12px 14px; border-left: 3px solid var(--muted); }
+.digest-row { display: flex; align-items: baseline; gap: 9px; margin-bottom: 6px; }
+.digest-topic { font-size: 12px; font-weight: 600; color: var(--text); flex-shrink: 0; }
+.digest-count { font-size: 10px; color: var(--muted); font-family: var(--font-mono); }
+.digest-headline { font-size: 13.5px; color: var(--text); margin-bottom: 7px; line-height: 1.5; }
+.digest-points { margin: 0; padding-left: 17px; font-size: 12px; color: var(--text-2); }
+.digest-points li { margin-bottom: 3px; }
 @media (max-width: 640px) {
   .page { padding: 16px 12px 40px; } h1 { font-size: 20px; }
   .grid { grid-template-columns: 1fr; }
@@ -118,6 +135,19 @@ h1 { margin: 6px 0 8px; font-size: 24px; }
   <div id="grid-view">
     <div class="grid" id="grid"><div class="state">正在加载…</div></div>
   </div>
+
+  <section class="digest-section">
+    <div class="digest-head">
+      <span class="digest-title">话题简介</span>
+      <span class="digest-meta" id="digest-meta">—</span>
+      <span class="digest-windows">
+        <button class="win-btn active" data-window="6" type="button">近 6h</button>
+        <button class="win-btn" data-window="12" type="button">近 12h</button>
+        <button class="win-btn" data-window="24" type="button">近 24h</button>
+      </span>
+    </div>
+    <div class="digest-list" id="digest-list"><div class="state">正在加载简介…</div></div>
+  </section>
 
   <div class="detail" id="detail">
     <div class="detail-bar">

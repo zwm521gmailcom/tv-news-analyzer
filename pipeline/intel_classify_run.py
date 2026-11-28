@@ -17,6 +17,7 @@ from __future__ import annotations
 import time
 
 from config import settings
+from pipeline import intel_digest
 from pipeline.intel_classify import classify_all
 from pipeline.intel_events import build_events
 
@@ -87,12 +88,21 @@ def run_once(*, use_llm: bool = True,
         events = build_events(rows)
         produced = classify_all(events, run_id=f"cls-{cutoff}", use_llm=use_llm) if events else {}
 
+        # Refresh the written digest on the same cadence as classification.
+        # A digest failure must not fail classification itself.
+        digest_topics = 0
+        try:
+            dg = intel_digest.generate_once(window_hours=window)
+            digest_topics = int(dg.get("topics") or 0)
+        except Exception as exc:
+            print(f"[intel_classify_run] 简介生成失败(继续): {exc}")
+
         _save_state(STATE_LAST_AT, str(cutoff))
         _save_state(STATE_LAST_STATUS, "ok")
         _save_state(STATE_LAST_ERROR, "")
         _save_state(STATE_LAST_COUNT, str(len(produced)))
         return {"ok": True, "events": len(events), "classified": len(produced),
-                "window_hours": window}
+                "digest_topics": digest_topics, "window_hours": window}
     except Exception as exc:                      # noqa: BLE001 — contained by design
         message = f"{type(exc).__name__}: {exc}"
         _save_state(STATE_LAST_AT, str(cutoff))
