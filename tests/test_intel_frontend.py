@@ -203,5 +203,43 @@ class IntelReviewFrontendTest(unittest.TestCase):
         self.assertIn("never block the main view", self.js)
 
 
+class IntelFoldingTest(unittest.TestCase):
+    """Threads default collapsed; inner chain/scenarios fold separately."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = open(os.path.join(ROOT, "web", "intel.js"), encoding="utf-8").read()
+        cls.html = open(os.path.join(ROOT, "web", "intel.html"), encoding="utf-8").read()
+
+    def test_thread_is_collapsible(self):
+        self.assertIn('data-toggle="thread"', self.js)
+        self.assertIn(".thread-body { display: none; }", self.html)
+        self.assertIn(".thread.open > .thread-body { display: block; }", self.html)
+
+    def test_inner_sections_fold_independently(self):
+        self.assertIn('data-toggle="chain"', self.js)
+        self.assertIn('data-toggle="scenarios"', self.js)
+
+    def test_caret_rotates_when_open(self):
+        self.assertIn(".thread.open > .thread-head .caret", self.html)
+
+    def test_headers_show_counts_while_collapsed(self):
+        """A collapsed thread must still tell the reader what is inside."""
+        self.assertIn("环节", self.js)
+        self.assertIn("情景", self.js)
+
+    def test_keyboard_accessible(self):
+        self.assertIn("tabindex", self.js)
+        self.assertIn('e.key !== "Enter"', self.js.replace("'", '"'))
+
+    def test_expand_all_button(self):
+        self.assertIn("expand-all", self.html)
+        self.assertIn("全部展开", self.js)
+
+    def test_click_is_delegated(self):
+        """Content re-renders on filter change, so handlers must be delegated."""
+        self.assertIn("document.addEventListener('click'", self.js)
+
+
 if __name__ == "__main__":
     unittest.main()

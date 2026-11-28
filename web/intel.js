@@ -96,22 +96,34 @@
       ? `<div class="watch"><strong>观察点：</strong>${escapeHtml((th.watch_points || []).join('；'))}</div>` : '';
     const chain = (th.links || []).map(renderLink).join('');
     const scenarios = (th.scenarios || []).map(renderScenario).join('');
+    const linkCount = (th.links || []).length;
+    const scenCount = (th.scenarios || []).length;
 
-    return `<article class="thread">
-      <div class="thread-head">
+    // 折叠：默认只留标题+摘要。展开后内部「因果链」「情景」仍是二级折叠，
+    // 避免一次铺开几百行。
+    return `<article class="thread" data-thread="${escapeHtml(th.thread_id || '')}">
+      <div class="thread-head" data-toggle="thread" role="button" tabindex="0">
+        <span class="caret">▸</span>
         <span class="thread-title">${escapeHtml(th.title)}</span>
         <span class="badge ${escapeHtml(th.status)}">${escapeHtml(STATUS_LABEL[th.status] || th.status)}</span>
+        <span class="badge">${linkCount} 环节 · ${scenCount} 情景</span>
         <span class="badge">${escapeHtml(fmtTime(th.updated_at))}</span>
       </div>
       <div class="thread-summary">${escapeHtml(th.summary)}</div>
-      <div class="section-label">传导机制</div>
-      <div class="mechanism">${escapeHtml(th.mechanism)}</div>
-      ${symbols ? `<div class="symbols">${symbols}</div>` : ''}
-      <div class="section-label">因果链</div>
-      <div class="chain">${chain}</div>
-      <div class="section-label">情景分歧</div>
-      <div class="scenarios">${scenarios}</div>
-      ${watch}
+      <div class="thread-body">
+        <div class="section-label">传导机制</div>
+        <div class="mechanism">${escapeHtml(th.mechanism)}</div>
+        ${symbols ? `<div class="symbols">${symbols}</div>` : ''}
+        <div class="section-label foldable" data-toggle="chain" role="button" tabindex="0">
+          <span class="caret">▸</span>因果链 <span class="fold-count">${linkCount}</span>
+        </div>
+        <div class="chain fold-target">${chain}</div>
+        <div class="section-label foldable" data-toggle="scenarios" role="button" tabindex="0">
+          <span class="caret">▸</span>情景分歧 <span class="fold-count">${scenCount}</span>
+        </div>
+        <div class="scenarios fold-target">${scenarios}</div>
+        ${watch}
+      </div>
     </article>`;
   }
 
@@ -185,6 +197,38 @@
     $('status-select').addEventListener('change', (e) => {
       state.status = e.target.value; load();
     });
+
+    // 事件委托：内容会重新渲染，绑定在容器上更稳。
+    document.addEventListener('click', (e) => {
+      const trigger = e.target.closest('[data-toggle]');
+      if (!trigger) return;
+      const kind = trigger.dataset.toggle;
+      if (kind === 'thread') {
+        trigger.closest('.thread').classList.toggle('open');
+      } else {
+        // 二级折叠：只影响自己那一节
+        trigger.classList.toggle('open');
+        const target = trigger.nextElementSibling;
+        if (target) target.classList.toggle('open');
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const trigger = e.target.closest && e.target.closest('[data-toggle]');
+      if (!trigger) return;
+      e.preventDefault();
+      trigger.click();
+    });
+
+    const expandAll = $('expand-all');
+    if (expandAll) {
+      expandAll.addEventListener('click', () => {
+        const open = expandAll.classList.toggle('active');
+        expandAll.textContent = open ? '全部收起' : '全部展开';
+        document.querySelectorAll('.thread').forEach((el) => el.classList.toggle('open', open));
+      });
+    }
   }
 
   if (document.readyState === 'loading') {

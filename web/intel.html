@@ -33,6 +33,11 @@ h1 { margin:6px 0 8px; font-size:24px; }
   background:var(--panel); border:1px solid var(--border); border-radius:8px; margin-bottom:18px; }
 .control-label { font-size:11px; color:var(--muted); }
 select { background:var(--panel-strong); color:var(--text); border:1px solid var(--border);
+button.chip { background: var(--panel-strong); color: var(--text-2);
+  border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px;
+  font-size: 12px; cursor: pointer; }
+button.chip:hover { color: var(--text); }
+button.chip.active { border-color: var(--accent); color: var(--accent); }
   border-radius:6px; padding:5px 9px; font-size:12px; }
 .summary { margin-left:auto; font-size:12px; color:var(--text-2); font-family:var(--font-mono); }
 .thread { background:var(--panel); border:1px solid var(--border); border-radius:8px;
@@ -45,6 +50,22 @@ select { background:var(--panel-strong); color:var(--text); border:1px solid var
 .badge.developing { color:var(--warn); border-color:rgba(255,180,84,.4); }
 .badge.resolving { color:var(--up); border-color:rgba(46,204,113,.4); }
 .thread-summary { color:var(--text-2); font-size:13px; margin-bottom:10px; }
+.thread-head { cursor: pointer; user-select: none; }
+.thread-head:hover .thread-title { color: var(--accent); }
+.caret { display: inline-block; width: 12px; color: var(--muted); font-size: 11px;
+  transition: transform .15s; flex-shrink: 0; }
+.thread.open > .thread-head .caret { transform: rotate(90deg); }
+.thread-body { display: none; }
+.thread.open > .thread-body { display: block; }
+.section-label.foldable { cursor: pointer; user-select: none; display: flex;
+  align-items: center; gap: 5px; }
+.section-label.foldable:hover { color: var(--text-2); }
+.section-label.foldable.open .caret { transform: rotate(90deg); }
+.fold-count { font-size: 10px; color: var(--muted); }
+.fold-target { display: none; }
+.fold-target.open { display: block; }
+.chain.fold-target.open { display: flex; flex-direction: column; gap: 8px; }
+.scenarios.fold-target.open { display: grid; }
 .section-label { font-size:11px; letter-spacing:.08em; color:var(--muted);
   font-family:var(--font-mono); text-transform:uppercase; margin:14px 0 8px; }
 .mechanism { font-size:13px; color:var(--text-2); padding:10px 12px;
@@ -139,6 +160,7 @@ select { background:var(--panel-strong); color:var(--text); border:1px solid var
       <option value="resolving">收敛中</option>
       <option value="dormant">沉寂</option>
     </select>
+    <button class="chip" id="expand-all" type="button">全部展开</button>
     <span class="summary" id="summary">加载中…</span>
     <span class="summary" id="review-summary"></span>
   </div>
