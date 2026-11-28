@@ -676,14 +676,39 @@ def api_intel_auto_status():
     """Auto-run configuration and the last attempt's outcome."""
     from pipeline import intel_auto
 
+    from pipeline import intel_classify_run, intel_schedule_run
+
     state = intel_auto.load_state()
     try:
         last_at = int(state.get(intel_auto.STATE_LAST_AT) or 0) or None
     except (TypeError, ValueError):
         last_at = None
+
+    def _loop_state(module, enabled, interval_key):
+        st = module.load_state()
+        try:
+            at = int(st.get(module.STATE_LAST_AT) or 0) or None
+        except (TypeError, ValueError):
+            at = None
+        try:
+            count = int(st.get(module.STATE_LAST_COUNT) or 0)
+        except (TypeError, ValueError):
+            count = 0
+        return {"enabled": bool(enabled),
+                "interval_hours": int(getattr(_settings, interval_key, 0)),
+                "last_at": at,
+                "last_status": st.get(module.STATE_LAST_STATUS),
+                "last_error": st.get(module.STATE_LAST_ERROR) or "",
+                "last_count": count}
+
     return jsonify({
         "ok": True,
         "enabled": intel_auto.is_enabled(),
+        "classify": _loop_state(intel_classify_run, intel_classify_run.is_enabled(),
+                                "INTEL_CLASSIFY_INTERVAL_H"),
+        "schedule_extract": _loop_state(intel_schedule_run,
+                                        intel_schedule_run.is_enabled(),
+                                        "INTEL_SCHEDULE_INTERVAL_H"),
         "schedule": {
             "hour": getattr(_settings, "INTEL_AUTO_HOUR", 4),
             "minute": getattr(_settings, "INTEL_AUTO_MINUTE", 10),

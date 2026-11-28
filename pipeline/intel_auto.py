@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from config import settings
-from pipeline import intel_cycle
+from pipeline import intel_classify_run, intel_cycle, intel_schedule_run
 
 BJT = timezone(timedelta(hours=8))
 
@@ -91,9 +91,19 @@ def run_once(*, business_date: Optional[str] = None,
     _save_state(STATE_LAST_DATE, day)
     _save_state(STATE_LAST_AT, str(int(time.time())))
 
-    stage = "prepare"
+    stage = "classify"
     run_id = ""
     try:
+        # Classify FIRST: prepare builds the panorama from stored labels, so a
+        # later classification would leave reasoning using stale topics.
+        # A failure here must not block reasoning — a stale panorama is
+        # degraded, not broken.
+        try:
+            intel_classify_run.run_once()
+        except Exception as exc:
+            print(f"[intel_auto] 分类失败(继续推演): {exc}")
+
+        stage = "prepare"
         prepared = intel_cycle.prepare_run(business_date=day, input_cutoff=cutoff)
         if not prepared.get("ok"):
             raise RuntimeError(str(prepared.get("error") or "prepare_failed"))
@@ -116,6 +126,12 @@ def run_once(*, business_date: Optional[str] = None,
             write_daily_snapshot(day)
         except Exception:
             pass        # a missing snapshot must not fail the whole run
+
+        stage = "extract"
+        try:
+            intel_schedule_run.run_once()
+        except Exception as exc:
+            print(f"[intel_auto] 日程抽取失败(继续): {exc}")
 
         stage = "sweep"
         swept = intel_cycle.sweep_expired_scenarios()

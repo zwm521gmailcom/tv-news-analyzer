@@ -341,5 +341,64 @@ class StateReconciliationTest(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
 
+class ClassifyBeforeReasonTest(unittest.TestCase):
+    """The panorama fed to the model must come from THIS run's classification.
+
+    Previously prepare ran first and read whatever labels already existed, so
+    reasoning always used the previous run's panorama.
+    """
+
+    def test_classify_runs_before_prepare(self):
+        from pipeline import intel_auto
+
+        calls = []
+
+        def track(name, result):
+            def _fn(*a, **kw):
+                calls.append(name)
+                return result
+            return _fn
+
+        with patch.object(intel_auto.intel_classify_run, "run_once",
+                          side_effect=track("classify", {"ok": True, "classified": 5})), \
+             patch.object(intel_auto.intel_cycle, "prepare_run",
+                          side_effect=track("prepare", {"ok": True, "run_id": "r1"})), \
+             patch.object(intel_auto.intel_cycle, "reason_run",
+                          side_effect=track("reason", {"ok": True})), \
+             patch.object(intel_auto.intel_cycle, "commit_run",
+                          side_effect=track("commit", {"ok": True,
+                                                       "imported": {"threads": 1}})), \
+             patch.object(intel_auto.intel_cycle, "sweep_expired_scenarios",
+                          side_effect=track("sweep", {"ok": True, "expired": 0})), \
+             patch.object(intel_auto.intel_schedule_run, "run_once",
+                          side_effect=track("extract", {"ok": True})), \
+             patch.object(intel_auto, "_save_state"):
+            out = intel_auto.run_once()
+
+        self.assertTrue(out["ok"])
+        self.assertIn("classify", calls, "classification must run in the auto cycle")
+        self.assertLess(calls.index("classify"), calls.index("prepare"),
+                        "classify must precede prepare so the panorama is current")
+
+    def test_classify_failure_does_not_abort_reasoning(self):
+        from pipeline import intel_auto
+
+        with patch.object(intel_auto.intel_classify_run, "run_once",
+                          return_value={"ok": False, "error": "classify down"}), \
+             patch.object(intel_auto.intel_cycle, "prepare_run",
+                          return_value={"ok": True, "run_id": "r1"}), \
+             patch.object(intel_auto.intel_cycle, "reason_run",
+                          return_value={"ok": True}), \
+             patch.object(intel_auto.intel_cycle, "commit_run",
+                          return_value={"ok": True, "imported": {"threads": 1}}), \
+             patch.object(intel_auto.intel_cycle, "sweep_expired_scenarios",
+                          return_value={"ok": True, "expired": 0}), \
+             patch.object(intel_auto.intel_schedule_run, "run_once",
+                          return_value={"ok": True}), \
+             patch.object(intel_auto, "_save_state"):
+            out = intel_auto.run_once()
+        self.assertTrue(out["ok"], "a stale panorama must not block reasoning")
+
+
 if __name__ == "__main__":
     unittest.main()
