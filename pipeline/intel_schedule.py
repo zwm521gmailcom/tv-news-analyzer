@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
@@ -205,11 +206,20 @@ def merge_schedule(builtin: Iterable[dict], extracted: Iterable[dict]) -> list[d
     return sorted(merged.values(), key=lambda i: (i["scheduled_at"], i["title"]))
 
 # ── 持久化与读取（供 API 使用）──────────────────────────────────
-def load_persisted(start_ts: int, end_ts: int) -> list[dict]:
-    """Read previously extracted schedule rows from the DB (read-only)."""
+def load_persisted(start_ts: int, end_ts: int, *, include_past: bool = False) -> list[dict]:
+    """Read previously extracted schedule rows (read-only).
+
+    Past news-extracted events are hidden by default: measured, most land 0-3
+    days out, and showing "yesterday's event" on a forward-looking calendar is
+    noise. `include_past=True` keeps them available for review.
+    """
     import sqlite3
 
     from config import settings
+
+    effective_start = int(start_ts)
+    if not include_past:
+        effective_start = max(effective_start, int(time.time()))
 
     conn = sqlite3.connect(settings.DB_PATH, timeout=15)
     try:
@@ -217,7 +227,7 @@ def load_persisted(start_ts: int, end_ts: int) -> list[dict]:
         rows = conn.execute(
             """SELECT * FROM intel_schedule
                WHERE origin='news_extracted' AND scheduled_at >= ? AND scheduled_at <= ?
-               ORDER BY scheduled_at""", (int(start_ts), int(end_ts))).fetchall()
+               ORDER BY scheduled_at""", (effective_start, int(end_ts))).fetchall()
     except sqlite3.Error:
         return []
     finally:

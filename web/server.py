@@ -470,7 +470,7 @@ def api_calendar():
     start_ts = int(datetime(start.year, start.month, start.day, tzinfo=timezone(timedelta(hours=8))).timestamp())
     end_ts = int(datetime(end.year, end.month, end.day, 23, 59,
                           tzinfo=timezone(timedelta(hours=8))).timestamp())
-    extracted_items = load_persisted(start_ts, end_ts)
+    extracted_items = load_persisted(start_ts, end_ts, include_past=include_past)
     items = merge_schedule(builtin_items, extracted_items)
 
     # Bidirectional linkage: mark the schedule rows that settle a scenario.

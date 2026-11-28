@@ -7,7 +7,7 @@ from core.fetcher import TradingViewFetcher
 from core.cookie_manager import CookieManager
 from pipeline.orchestrator import Orchestrator
 from display.console import ConsoleDisplay
-from pipeline import intel_auto, intel_classify_run
+from pipeline import intel_auto, intel_classify_run, intel_schedule_run
 
 
 
@@ -56,6 +56,8 @@ class Scheduler:
             coros.append(self._price_fetcher.run)
         if intel_classify_run.is_enabled():
             coros.append(self._intel_classify_loop)
+        if intel_schedule_run.is_enabled():
+            coros.append(self._intel_schedule_loop)
         if intel_auto.is_enabled():
             coros.append(self._intel_auto_loop)
         return coros
@@ -92,6 +94,37 @@ class Scheduler:
                     print(f"[Scheduler] 话题分类失败(已忽略): {result.get('error')}")
             except Exception as e:
                 print(f"[Scheduler] 话题分类循环异常(已忽略): {e}")
+                try:
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=300)
+                except asyncio.TimeoutError:
+                    pass
+
+    async def _intel_schedule_loop(self):
+        """新闻抽取日程循环（默认每 6 小时）。
+
+        前瞻线索只占约 2%，跑得密意义不大；但抽出的日程时效很短，
+        跑得稀会「抽出来就过期」。失败同样只记状态，不影响新闻采集。
+        """
+        first = True
+        while not self._stop_event.is_set():
+            try:
+                if not first:
+                    interval = max(1, int(getattr(settings, "INTEL_SCHEDULE_INTERVAL_H", 6)))
+                    try:
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=interval * 3600)
+                        break
+                    except asyncio.TimeoutError:
+                        pass
+                first = False
+                result = await asyncio.to_thread(intel_schedule_run.run_once)
+                if result.get("ok"):
+                    if result.get("persisted"):
+                        print(f"[Scheduler] 日程抽取 +{result['persisted']}"
+                              f" / {result['candidates']} 候选")
+                else:
+                    print(f"[Scheduler] 日程抽取失败(已忽略): {result.get('error')}")
+            except Exception as e:
+                print(f"[Scheduler] 日程抽取循环异常(已忽略): {e}")
                 try:
                     await asyncio.wait_for(self._stop_event.wait(), timeout=300)
                 except asyncio.TimeoutError:

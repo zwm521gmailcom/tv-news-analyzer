@@ -92,3 +92,10 @@ INTEL_AUTO_MINUTE: int = int(os.getenv("INTEL_AUTO_MINUTE", "10"))
 INTEL_CLASSIFY_RUN: bool = os.getenv("INTEL_CLASSIFY_RUN", "true").lower() in ("1", "true", "yes")
 INTEL_CLASSIFY_INTERVAL_H: int = int(os.getenv("INTEL_CLASSIFY_INTERVAL_H", "2"))
 INTEL_CLASSIFY_WINDOW_H: int = int(os.getenv("INTEL_CLASSIFY_WINDOW_H", "6"))
+
+# 新闻抽取日程循环（U2）。默认开启：实测前瞻线索仅约 2%，
+# 6h 窗口通常只有几条候选（约 500 token），成本极低；
+# 但抽出的日程多在未来 0-3 天，不常跑就会「抽出来就过期」。
+INTEL_SCHEDULE_RUN: bool = os.getenv("INTEL_SCHEDULE_RUN", "true").lower() in ("1", "true", "yes")
+INTEL_SCHEDULE_INTERVAL_H: int = int(os.getenv("INTEL_SCHEDULE_INTERVAL_H", "6"))
+INTEL_SCHEDULE_WINDOW_H: int = int(os.getenv("INTEL_SCHEDULE_WINDOW_H", "6"))
