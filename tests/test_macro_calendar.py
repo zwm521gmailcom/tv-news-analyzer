@@ -165,5 +165,41 @@ class RuleHorizonTest(unittest.TestCase):
         self.assertTrue(items)
 
 
+class CalendarReviewStatusTest(unittest.TestCase):
+    """Unverified macro schedules must be surfaced, not silently trusted."""
+
+    def test_status_reports_as_of_and_days(self):
+        from config.macro_calendar import calendar_review_status
+
+        st = calendar_review_status(today=date(2026, 11, 28))
+        self.assertIn("as_of", st)
+        self.assertIn("days_since_review", st)
+        self.assertIn("needs_review", st)
+        self.assertIn("entries_total", st)
+
+    def test_fresh_calendar_is_not_flagged(self):
+        from config.macro_calendar import CALENDAR_AS_OF, calendar_review_status
+
+        checked = datetime.strptime(CALENDAR_AS_OF, "%Y-%m-%d").date()
+        st = calendar_review_status(today=checked)
+        self.assertFalse(st["needs_review"])
+        self.assertEqual(st["days_since_review"], 0)
+
+    def test_old_calendar_is_flagged(self):
+        from config.macro_calendar import CALENDAR_AS_OF, calendar_review_status
+
+        checked = datetime.strptime(CALENDAR_AS_OF, "%Y-%m-%d").date()
+        later = checked + timedelta(days=200)
+        st = calendar_review_status(today=later)
+        self.assertTrue(st["needs_review"], "200 days unverified must be flagged")
+
+    def test_entries_needing_review_counted(self):
+        from config.macro_calendar import calendar_review_status
+
+        far = date(2030, 1, 1)
+        st = calendar_review_status(today=far)
+        self.assertGreater(st["entries_needing_review"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

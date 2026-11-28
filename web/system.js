@@ -335,6 +335,24 @@
       }
       setText('intelAutoError', d.last_error || '');
       setText('intelAutoModel', d.model || '—');
+
+      // 内置日历久未核对时提醒——过期的宏观日程会误导判断。
+      try {
+        const rr = await fetch('/api/calendar/review_status', { cache: 'no-store' });
+        if (rr.ok) {
+          const rv = await rr.json();
+          const el = document.getElementById('intelCalendarReview');
+          if (el) {
+            el.textContent = rv.needs_review
+              ? `⚠ ${rv.days_since_review} 天未核对`
+              : `✓ ${rv.days_since_review} 天前核对`;
+            el.className = 'ai-card-value ' + (rv.needs_review ? 'red' : 'green');
+          }
+          setText('intelCalendarMeta',
+            `as_of ${rv.as_of} · ${rv.entries_total} 条日程 · `
+            + `${rv.entries_needing_review} 条待复核`);
+        }
+      } catch (e) { /* 补充信息，不阻塞 */ }
     } catch (e) { /* supplementary panel; never block the system page */ }
   }
 

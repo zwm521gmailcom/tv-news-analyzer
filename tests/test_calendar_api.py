@@ -133,5 +133,51 @@ class CalendarApiTest(unittest.TestCase):
         self.assertEqual(self.client.get("/calendar").status_code, 200)
 
 
+class CalendarReviewApiTest(unittest.TestCase):
+    def setUp(self):
+        import asyncio
+        import tempfile
+
+        from config import settings
+        from db.database import init_db
+        import web.server as server
+
+        fd, self.db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        self._old = settings.DB_PATH
+        settings.DB_PATH = self.db_path
+        server._settings.DB_PATH = self.db_path
+        asyncio.run(init_db())
+        self.server = server
+        server.app.config["TESTING"] = True
+        self.client = server.app.test_client()
+
+    def tearDown(self):
+        from config import settings
+
+        settings.DB_PATH = self._old
+        self.server._settings.DB_PATH = self._old
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            try:
+                os.remove(self.db_path + suffix)
+            except FileNotFoundError:
+                pass
+
+    def test_calendar_payload_carries_review_status(self):
+        d = self.client.get("/api/calendar?days=14").get_json()
+        self.assertIn("calendar_review", d)
+        rev = d["calendar_review"]
+        self.assertIn("as_of", rev)
+        self.assertIn("needs_review", rev)
+
+    def test_dedicated_review_endpoint(self):
+        r = self.client.get("/api/calendar/review_status")
+        self.assertEqual(r.status_code, 200)
+        d = r.get_json()
+        self.assertTrue(d["ok"])
+        self.assertIn("days_since_review", d)
+        self.assertIn("entries_total", d)
+
+
 if __name__ == "__main__":
     unittest.main()

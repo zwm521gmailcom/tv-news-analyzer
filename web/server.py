@@ -447,7 +447,7 @@ def api_calendar():
     approx 条目保留精度标记，前端不得显示成确定日期；
     as_of 超期的条目带 needs_review，提示「待核实」。
     """
-    from config.macro_calendar import expand_calendar
+    from config.macro_calendar import calendar_review_status, expand_calendar
     from pipeline.intel_schedule import link_scenarios_to_schedule, load_persisted, merge_schedule
 
     try:
@@ -512,6 +512,7 @@ def api_calendar():
         "items": items,
         "groups": groups,
         "sources": ["builtin", "news_extracted"],
+        "calendar_review": calendar_review_status(today),
         "builtin_count": len(builtin_items),
         "extracted_count": len(extracted_items),
     })
@@ -721,6 +722,14 @@ def api_intel_auto_status():
         "last_run_id": state.get(intel_auto.STATE_LAST_RUN_ID),
         "model": getattr(_settings, "INTEL_MODEL", ""),
     })
+
+
+@app.route("/api/calendar/review_status")
+def api_calendar_review_status():
+    """内置宏观日历的核对状态：久未核对时提示，避免过期日程被当成事实。"""
+    from config.macro_calendar import calendar_review_status
+
+    return jsonify({"ok": True, **calendar_review_status()})
 
 
 # ── 话题分类 API（v1.4 T4，只读）─────────────────────────────────

@@ -78,6 +78,8 @@ L3 展示层  web/intel.html · web/calendar.html
 | `pipeline/intel_classify_llm.py` | LLM 批量分类 + gist 提炼 |
 | `pipeline/intel_retrieval.py` | RAG：标题相似度检索历史标签 |
 | `pipeline/intel_panorama.py` | 事件全景 + 话题日快照 |
+| `pipeline/intel_classify_run.py` | 分类循环（每 2h） |
+| `pipeline/intel_schedule_run.py` | 日程抽取循环（每 6h） |
 
 #### 数据表（7 张，全部 additive）
 
@@ -99,30 +101,46 @@ venv/bin/python3 scripts/run_intel_cycle.py sweep        # 标记过期情景
 **raw.json 即使失败也保留**，便于离线复现同一输入——校验器修好后可以直接
 `commit --run-id`，不必重跑推理、不再花 token。
 
-#### 自动更新（v1.4）
+#### 自动更新（v1.4 · 频率有实测依据）
 
-| 内容 | 是否自动 |
-|---|---|
-| 新闻采集 | ✅ 每 60 秒（`scheduler._poll_loop`） |
-| DB 备份 | ✅ 每日 03:00（`web/server.py`） |
-| L1 事件聚类/打分 | ✅ 每次请求现算，不落库 |
-| 内置宏观日历 | ✅ 每次请求按当天展开 |
-| **叙事推演** | ⚙️ **可选**：`INTEL_AUTO_RUN=true` 才启用 |
-| 情景过期标记 | ⚙️ 随自动 run 一起 sweep |
+| 循环 | 频率 | 默认 | 依据 |
+|---|---|---|---|
+| 新闻采集 | 60 秒 | 开 | — |
+| DB 备份 | 每日 03:00 | 开 | — |
+| **话题分类** | **每 2 小时** | **开** | 事件生命周期中位 **1.3h**；6h 窗口仅约 1 条需 LLM |
+| **新闻抽取日程** | **每 6 小时** | **开** | 前瞻线索仅 **2%**，源料稀疏；但日程多在未来 0-3 天 |
+| **叙事推演** | 每日 04:10 | ✗ 可选 | 一次约 4 万 token |
+| 情景过期标记 | 随推演 | 开 | — |
+| 内置日历 | API 请求时展开 | 开 | 静态文件，只需人工核对 |
 
 ```bash
-INTEL_AUTO_RUN=true      # 默认 false —— 一次 run 实测约 5.8 万 token
-INTEL_AUTO_HOUR=4        # 每日 04:10 Asia/Shanghai（避开 03:00 备份）
-INTEL_AUTO_MINUTE=10
+INTEL_AUTO_RUN=true            # 日频推演（默认 false，最贵）
+INTEL_CLASSIFY_RUN=true        # 话题分类（默认 true）
+INTEL_CLASSIFY_INTERVAL_H=2    # 分类间隔
+INTEL_CLASSIFY_WINDOW_H=6      # 分类窗口
+INTEL_SCHEDULE_RUN=true        # 日程抽取（默认 true）
+INTEL_SCHEDULE_INTERVAL_H=6    # 抽取间隔
+INTEL_AUTO_HOUR=4              # 推演时点
 ```
 
-`pipeline/intel_auto.py` + `scheduler._intel_auto_loop`：
+**三个循环的共同约束**（`scheduler._intel_*_loop`）：
 
-- **失败绝不影响新闻轮询**：循环自己吞掉所有异常，只记 `system_state`
-- **当天已尝试则不重试**（含失败），避免整日重试风暴
-- 错过的时间窗当天仍会补跑（20:00 重启不会跳过今天）
-- 状态见 `/system` 页面或 `GET /api/intel/auto_status`
-- 手工 `commit` 成功会自动清掉同一 run 的失败状态
+- **失败绝不影响新闻轮询**：各自吞掉异常，只记 `system_state`
+- 启动后立即跑一次，之后按间隔
+- 状态见 `/system` 或 `GET /api/intel/auto_status`（含 `classify` / `schedule_extract` 两段）
+
+**关键顺序**：日频推演内部是
+`classify → prepare → reason → commit → extract → snapshot → sweep`。
+分类必须在 prepare 之前——prepare 生成「事件全景」读的是已有标签，
+顺序反了推演会一直用上一次的全景。
+
+#### 过期与核对（避免陈旧数据冒充事实）
+
+| 项 | 处理 |
+|---|---|
+| 新闻抽取日程已过期 | **默认不返回**（`load_persisted(include_past=False)`）；`?include_past=1` 可查 |
+| 内置日历条目超期 | 单条标 `needs_review` |
+| 内置日历整体 | `GET /api/calendar/review_status` 返回 `days_since_review`，`/system` 显示；超 120 天标红 |
 
 #### 事件分类层（v1.4 T1-T6）
 
@@ -356,7 +374,7 @@ tv-news-analyzer/
 | 加新 API | `web/server.py` | 不要忘了 PRG 返回格式 `jsonify({ok: True, ...})` |
 | 改 web 布局 | 各 HTML 文件共享的 `body { min-height: 100vh }` + `topbar { position: sticky; top: 0 }` 模式 | 见 `web/system.html` 作参考 |
 | 加新 i18n 键 | `web/i18n.js` 同时改 zh + en | `nav.*` 用于顶部 nav，`field.*` 用于配置字段 |
-| 改 scheduler | `pipeline/scheduler.py` | 新闻轮询 + 可选情报自动 run；备份调度在 web/server.py |
+| 改 scheduler | `pipeline/scheduler.py` | 新闻轮询 + 情报三循环（分类/抽取/推演）；备份在 web/server.py |
 | 调情报打分 | `config/intel_weights.py` | 权重与配额；每个事件的分项得分都存库 |
 | 加宏观日程 | `config/macro_calendar.py` | 必须带真实日期 + `as_of`，不要编造 |
 | 加新 history 表 | `db/database.py` 加 DDL（`CREATE TABLE IF NOT EXISTS`） | `init_db()` 自动迁移 |

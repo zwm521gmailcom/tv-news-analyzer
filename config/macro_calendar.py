@@ -291,3 +291,29 @@ def expand_calendar(start: date, end: date, *, today: Optional[date] = None) -> 
 
     items.sort(key=lambda i: (i["scheduled_at"], i["title"]))
     return items
+
+# ── 核对状态（U4）──────────────────────────────────────────────
+def calendar_review_status(today: Optional[date] = None) -> dict:
+    """How stale the builtin calendar is.
+
+    Macro schedules move. The UI flags individual entries via `needs_review`,
+    but nothing prompts anyone to actually check — this summary gives the page a
+    single number to show so the drift is visible before it misleads.
+    """
+    ref = today or datetime.now(BJT).date()
+    try:
+        checked = datetime.strptime(CALENDAR_AS_OF, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        checked = ref
+    days_since = (ref - checked).days
+
+    stale_entries = sum(1 for e in CALENDAR if needs_review(e.get("as_of") or CALENDAR_AS_OF, ref))
+    return {
+        "as_of": CALENDAR_AS_OF,
+        "days_since_review": days_since,
+        "needs_review": days_since > REVIEW_AFTER_DAYS,
+        "review_after_days": REVIEW_AFTER_DAYS,
+        "entries_total": len(CALENDAR),
+        "entries_needing_review": stale_entries,
+        "file": "config/macro_calendar.py",
+    }

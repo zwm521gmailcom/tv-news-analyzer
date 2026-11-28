@@ -111,6 +111,11 @@
     const approxCount = (data.items || []).filter((i) => i.time_precision === 'approx').length;
     const reviewCount = (data.items || []).filter((i) => i.needs_review).length;
     const parts = [];
+    const rev = data.calendar_review || {};
+    if (rev.needs_review) {
+      parts.push(`内置日历已 ${rev.days_since_review} 天未核对`
+        + `（上次 ${rev.as_of}，建议核对 config/macro_calendar.py）`);
+    }
     if (approxCount) {
       parts.push(`${approxCount} 项日期为规律推导（标「约」），非官方确定日`);
     }
