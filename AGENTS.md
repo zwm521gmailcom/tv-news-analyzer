@@ -31,6 +31,21 @@ bash tvnews.sh start   # 启动
 
 Web 默认端口 **5888**。启动后访问 `http://localhost:5888/`。
 
+### 桌面快捷方式
+
+```bash
+bash scripts/install_shortcuts.sh              # 安装（桌面「TV News」+ 各页面）
+bash scripts/install_shortcuts.sh --uninstall  # 移除
+```
+
+双击桌面「TV News」→ 启动服务（已跑则跳过）→ 等就绪 → 打开浏览器。
+「TV News 快捷方式」文件夹里是各页面的独立入口。
+
+⚠️ **必须是 `.command` 而不是 `.app`**：项目在外接卷 `/Volumes/T2` 上，
+macOS 对 `.app` 访问「可移动卷」有 TCC 限制——实测 `[ -r ]` 返回 yes 但
+`cat` 报 `Operation not permitted`，Finder 启动直接失败。
+Terminal 执行 `.command` 不受此限制。
+
 ## 3. 关键架构原则（**必读**）
 
 ### 3.1 情报板块（v1.4 新建）
@@ -369,7 +384,7 @@ tv-news-analyzer/
 ├── display/console.py          # rich 终端输出
 ├── web/                        # Flask API + 8 个页面（index/analytics/topics/intel/calendar/system/backup/config_backfill）
 ├── schemas/                    # 情报 task / narrative JSON Schema
-├── scripts/                    # 启动脚本 + 回填脚本
+├── scripts/                    # 启动脚本 + 回填脚本 + 桌面快捷方式安装
 ├── tests/                      # 单元测试
 ├── docs/                       # 长文档 + screenshots
 └── backups/, data/, logs/      # 运行时数据（不进 git）
