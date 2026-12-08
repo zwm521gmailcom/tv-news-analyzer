@@ -25,11 +25,11 @@ data/cookies.json
 data/*.code-workspace
 data/ai_jobs/
 !data/.gitkeep
-
-backups/*.db
-backups/*.db.gz
-backups/pre_restore_*
+# 备份目录整体排除：含真实新闻数据与完整库快照（单个 60MB+）。
+# 只有 .gitkeep 保留，用于占位目录结构。
+backups/*
 !backups/.gitkeep
+
 
 # 日志（运行时产生，可能含敏感 URL/cookie）
 logs/*.log
