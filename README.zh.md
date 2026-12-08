@@ -49,33 +49,54 @@ TradingView 新闻
 <td width="50%" valign="top">
 <strong>🏠 新闻看板 · <code>/</code></strong><br>
 <img src="docs/screenshots/01-dashboard.png" alt="双语新闻看板" width="100%"><br>
-采集并查看双语新闻，同时保留来源、语言、市场和标的原始字段。
+抓取与查看双语新闻，保留原始来源、语言、市场与标的字段。
 </td>
 <td width="50%" valign="top">
 <strong>📊 信息评估 · <code>/analytics</code></strong><br>
-<img src="docs/screenshots/02-analytics.png" alt="信息评估分析台" width="100%"><br>
-将当前窗口的信息质量与全历史日、周、月基线分开查看。
+<img src="docs/screenshots/02-analytics.png" alt="信息评估看板" width="100%"><br>
+把当前窗口的信息质量与全历史日/周/月基线分开呈现。
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-<strong>🖥️ 系统 · <code>/system</code></strong><br>
-<img src="docs/screenshots/07-system.png" alt="系统总览" width="100%"><br>
-查看运行时、数据库、provider 配置和后台任务。
+<strong>🗂️ 话题分类 · <code>/topics</code></strong><br>
+<img src="docs/screenshots/03-topics.png" alt="话题分类" width="100%"><br>
+全部事件按主题归类，配一段成文简介说明每类大致在发生什么。
 </td>
 <td width="50%" valign="top">
+<strong>🧭 叙事推演 · <code>/intel</code></strong><br>
+<img src="docs/screenshots/04-intel.png" alt="叙事推演" width="100%"><br>
+因果链、传导渠道与可证伪情景——每个论断都挂着真实新闻证据。
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<strong>🗓️ 重要事项时间表 · <code>/calendar</code></strong><br>
+<img src="docs/screenshots/05-calendar.png" alt="重要事项时间表" width="100%"><br>
+前瞻日程：内置宏观日历 + 从新闻抽取的未来事件，双源合并。
+</td>
+<td width="50%" valign="top">
+<strong>🖥️ 系统 · <code>/system</code></strong><br>
+<img src="docs/screenshots/06-system.png" alt="系统总览" width="100%"><br>
+运行时、数据库、实际在用的 AI 通道，以及每个后台循环的真实频率。
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
 <strong>💾 备份 · <code>/backup</code></strong><br>
-<img src="docs/screenshots/08-backup.png" alt="备份管理" width="100%"><br>
+<img src="docs/screenshots/07-backup.png" alt="备份管理" width="100%"><br>
 手工数据库备份与恢复。备份永不自动删除。
+</td>
+<td width="50%" valign="top">
+<strong>⚙️ 回填配置 · <code>/config/backfill</code></strong><br>
+<img src="docs/screenshots/08-config.png" alt="回填配置" width="100%"><br>
+对历史数据重算可推导字段（market / sector / country / corp_activity）。
 </td>
 </tr>
 </table>
 
 其他页面截图：
 
-- [系统总览](docs/screenshots/07-system.png)
-- [备份管理](docs/screenshots/08-backup.png)
-- [配置和回填](docs/screenshots/10-config.png)
 
 ## 信息评估逻辑
 

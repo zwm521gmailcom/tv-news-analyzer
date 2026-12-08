@@ -58,23 +58,44 @@ Separate current-window information quality from full-history daily, weekly, and
 </tr>
 <tr>
 <td width="50%" valign="top">
-<strong>🖥️ System · <code>/system</code></strong><br>
-<img src="docs/screenshots/07-system.png" alt="System overview" width="100%"><br>
-Inspect runtime, database, provider configuration, and background jobs.
+<strong>🗂️ Topic classification · <code>/topics</code></strong><br>
+<img src="docs/screenshots/03-topics.png" alt="Topic classification" width="100%"><br>
+Every event classified by theme, with a written digest summarising what each topic is about.
 </td>
 <td width="50%" valign="top">
+<strong>🧭 Narrative reasoning · <code>/intel</code></strong><br>
+<img src="docs/screenshots/04-intel.png" alt="Narrative reasoning" width="100%"><br>
+Causal chains, transmission channels and falsifiable scenarios — each claim backed by real news.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<strong>🗓️ Event calendar · <code>/calendar</code></strong><br>
+<img src="docs/screenshots/05-calendar.png" alt="Event calendar" width="100%"><br>
+Forward-looking schedule from a maintained macro calendar plus events extracted from news.
+</td>
+<td width="50%" valign="top">
+<strong>🖥️ System · <code>/system</code></strong><br>
+<img src="docs/screenshots/06-system.png" alt="System overview" width="100%"><br>
+Runtime, database, live AI provider, and every background loop with its real cadence.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
 <strong>💾 Backups · <code>/backup</code></strong><br>
-<img src="docs/screenshots/08-backup.png" alt="Backup management" width="100%"><br>
+<img src="docs/screenshots/07-backup.png" alt="Backup management" width="100%"><br>
 Manual database backup and restore. Backups are never deleted automatically.
+</td>
+<td width="50%" valign="top">
+<strong>⚙️ Backfill config · <code>/config/backfill</code></strong><br>
+<img src="docs/screenshots/08-config.png" alt="Backfill configuration" width="100%"><br>
+Recompute derived fields (market, sector, country, corp_activity) across historical rows.
 </td>
 </tr>
 </table>
 
 Additional page references:
 
-- [System overview](docs/screenshots/07-system.png)
-- [Backup management](docs/screenshots/08-backup.png)
-- [Configuration and backfill](docs/screenshots/10-config.png)
 
 ## Information evaluation
 
