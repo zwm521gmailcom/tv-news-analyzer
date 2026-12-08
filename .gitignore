@@ -80,3 +80,6 @@ htmlcov/
 # 临时调试截图（仓库根目录）
 /v3_timeline_top.png
 *.tmp.png
+
+# 情报运行产物：task/raw/result/receipt，含完整新闻正文与每次运行快照。
+data/intel_jobs/
