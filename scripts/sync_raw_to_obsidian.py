@@ -9,13 +9,18 @@
 """
 import argparse
 import json
+import os
 import pathlib
 import re
 import sqlite3
 from datetime import datetime, timezone, timedelta
 
-DB_PATH     = "/Users/weiminzhu/Downloads/项目/tv_news_analyzer/data/tv_news.db"
-VAULT_PATH  = pathlib.Path("/Users/weiminzhu/Desktop/tvnews")
+# 路径由脚本位置推导，可用环境变量覆盖：
+#   TVNEWS_VAULT  指向 Obsidian vault 目录
+ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
+DB_PATH = str(ROOT_DIR / "data" / "tv_news.db")
+VAULT_PATH = pathlib.Path(os.environ.get("TVNEWS_VAULT",
+                                         pathlib.Path.home() / "Desktop" / "tvnews"))
 
 # ──────────────────────────────────────────────────────────────────────
 # 工具函数

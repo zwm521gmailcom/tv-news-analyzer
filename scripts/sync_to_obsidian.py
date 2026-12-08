@@ -9,10 +9,12 @@ import sqlite3
 import json
 import subprocess
 import os
+import pathlib
 from datetime import datetime
 from collections import defaultdict
 
-DB_PATH = "/Users/weiminzhu/Downloads/项目/tv_news_analyzer/data/tv_news.db"
+ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
+DB_PATH = str(ROOT_DIR / "data" / "tv_news.db")
 VAULT_NAME = ""
 
 MARKETS = ["crypto", "stock", "forex", "futures", "index", "economic"]
